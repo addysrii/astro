@@ -112,10 +112,25 @@ function computeCompatibility(user, candidate) {
 
 // GET active matches for the user
 router.get('/', protect, asyncHandler(async (req, res) => {
+  const currentUser = await User.findById(req.user._id);
+  const blockedIds = currentUser.blockedUsers ? currentUser.blockedUsers.map(id => id.toString()) : [];
+  
+  // Find users who have blocked current user
+  const blockedMe = await User.find({ blockedUsers: req.user._id }).select('_id');
+  const blockedMeIds = blockedMe.map(u => u._id.toString());
+  
+  const allBlockedIds = [...blockedIds, ...blockedMeIds];
+
   const matches = await Match.find({ users: req.user._id }).populate('users', 'name photos dob bio zodiacSign location prompts');
   const Message = require('../models/Message');
 
-  const matchesWithMessages = await Promise.all(matches.map(async (match) => {
+  const filteredMatches = matches.filter(match => {
+    const otherUser = match.users.find(u => u._id.toString() !== req.user._id.toString());
+    if (!otherUser) return false;
+    return !allBlockedIds.includes(otherUser._id.toString());
+  });
+
+  const matchesWithMessages = await Promise.all(filteredMatches.map(async (match) => {
     const otherUser = match.users.find(u => u._id.toString() !== req.user._id.toString());
     let latestMessage = null;
     if (otherUser) {
@@ -138,8 +153,18 @@ router.get('/', protect, asyncHandler(async (req, res) => {
 router.get('/recommendations', protect, asyncHandler(async (req, res) => {
   const currentUser = req.user;
   
-  // Find candidates excluding user, already liked, or already passed
-  const excludedIds = [currentUser._id, ...(currentUser.likes || []), ...(currentUser.passes || [])];
+  // Find users who have blocked the current user
+  const blockedMe = await User.find({ blockedUsers: currentUser._id }).select('_id');
+  const blockedMeIds = blockedMe.map(u => u._id);
+
+  // Find candidates excluding user, already liked, already passed, blocked users, or users who blocked current user
+  const excludedIds = [
+    currentUser._id, 
+    ...(currentUser.likes || []), 
+    ...(currentUser.passes || []),
+    ...(currentUser.blockedUsers || []),
+    ...blockedMeIds
+  ];
   
   let genderQuery = {};
   if (currentUser.interestedIn && currentUser.interestedIn !== 'Open') {
