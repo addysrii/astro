@@ -20,6 +20,9 @@ router.put('/me', protect, asyncHandler(async (req, res) => {
       const dateVal = new Date(updates.dob).getDate();
       updates.moonSign = moonSigns[dateVal % 12];
     }
+    const { getMulank, getBhagyank } = require('../utils/numerology');
+    updates.mulank = getMulank(updates.dob);
+    updates.bhagyank = getBhagyank(updates.dob);
   }
 
   const user = await User.findByIdAndUpdate(req.user._id, updates, { new: true }).select('-password');

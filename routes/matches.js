@@ -279,7 +279,96 @@ router.post('/like', protect, asyncHandler(async (req, res) => {
   });
 }));
 
-// POST pass target user
+// GET dynamic AI Astrology/Numerology Alignment Report
+router.get('/:targetUserId/ai-report', protect, asyncHandler(async (req, res) => {
+  const { targetUserId } = req.params;
+  const currentUser = req.user;
+  
+  const targetUser = await User.findById(targetUserId);
+  if (!targetUser) {
+    res.status(404);
+    throw new Error('Target user not found');
+  }
+
+  const { getMulank, getBhagyank, getNumerologyDetails } = require('../utils/numerology');
+  
+  // Calculate on-the-fly if not saved (for old documents)
+  const user1Mulank = currentUser.mulank || getMulank(currentUser.dob);
+  const user1Bhagyank = currentUser.bhagyank || getBhagyank(currentUser.dob);
+  const user2Mulank = targetUser.mulank || getMulank(targetUser.dob);
+  const user2Bhagyank = targetUser.bhagyank || getBhagyank(targetUser.dob);
+
+  const u1Details = getNumerologyDetails(user1Mulank);
+  const u2Details = getNumerologyDetails(user2Mulank);
+
+  const openaiKey = process.env.OPENAI_API_KEY;
+
+  if (openaiKey) {
+    try {
+      const prompt = `You are a professional astrologer and numerologist. Write a personalized, poetic, and insightful Cosmic Alignment Report between two individuals:
+      Person 1: ${currentUser.name || 'User 1'}
+      - Sun Sign: ${currentUser.zodiacSign || 'Aries'}
+      - Mulank (Psychic Number): ${user1Mulank} (Ruled by ${u1Details.planet})
+      - Bhagyank (Destiny Number): ${user1Bhagyank}
+
+      Person 2: ${targetUser.name || 'User 2'}
+      - Sun Sign: ${targetUser.zodiacSign || 'Aries'}
+      - Mulank (Psychic Number): ${user2Mulank} (Ruled by ${u2Details.planet})
+      - Bhagyank (Destiny Number): ${user2Bhagyank}
+
+      Requirements:
+      1. Write a short, engaging summary (2-3 sentences) of their overall compatibility.
+      2. Explain how their Sun Signs complement or challenge each other (3-4 sentences).
+      3. Explain how their Numerology (Mulank/Bhagyank) details align. (3-4 sentences).
+      4. Offer a "Cosmic Tip" or advice for their connection (1-2 sentences).
+      Keep the tone warm, modern, and exciting for a dating app. Do not use markdown headers or bullet points, just return a well-formatted string of paragraphs.`;
+
+      const response = await fetch('https://api.openai.com/v1/chat/completions', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Authorization': `Bearer ${openaiKey}`
+        },
+        body: JSON.stringify({
+          model: 'gpt-3.5-turbo',
+          messages: [
+            { role: 'system', content: 'You are an expert Vedic astrologer and numerologist.' },
+            { role: 'user', content: prompt }
+          ],
+          max_tokens: 500,
+          temperature: 0.7
+        })
+      });
+
+      if (response.ok) {
+        const json = await response.json();
+        const reportText = json.choices[0].message.content;
+        return res.json({ success: true, report: reportText });
+      } else {
+        const errText = await response.text();
+        console.error('OpenAI API returned error:', errText);
+      }
+    } catch (apiErr) {
+      console.error('Failed to contact OpenAI API:', apiErr.message);
+    }
+  }
+
+  // Fallback: Rich rule-based astrological compatibility synthesis
+  const zodiacCompat = require('../utils/astrology').getZodiacCompatibility(currentUser.zodiacSign, targetUser.zodiacSign);
+  const elements = require('../utils/astrology').ELEMENTS;
+  
+  const element1 = elements[currentUser.zodiacSign] || 'Unknown';
+  const element2 = elements[targetUser.zodiacSign] || 'Unknown';
+
+  const reportText = `The alignment between ${currentUser.name || 'you'} and ${targetUser.name || 'your match'} sparkles with unique cosmic potential! With your ${currentUser.zodiacSign || 'Aries'} Sun (${element1} element) and their ${targetUser.zodiacSign || 'Aries'} Sun (${element2} element), your compatibility score stands at a strong ${zodiacCompat}%. Astrologically, this creates a dynamic interplay where fire sparks air, or earth grounds water.
+
+In Vedic Numerology, ${currentUser.name || 'you'} resonate with Mulank ${user1Mulank} (ruled by ${u1Details.planet}), bringing characteristics of ${u1Details.traits.toLowerCase()} Meanwhile, ${targetUser.name || 'your match'} carries the frequency of Mulank ${user2Mulank} (ruled by ${u2Details.planet}), expressing attributes of ${u2Details.traits.toLowerCase()} With Bhagyank values of ${user1Bhagyank} and ${user2Bhagyank} respectively, your destiny paths invite you to share key karmic lessons and grow together.
+
+Cosmic Tip: Take time to understand each other's core elemental needs—balance your unique numbers to cultivate a deep, lasting connection.`;
+
+  res.json({ success: true, report: reportText });
+}));
+
 router.post('/pass', protect, asyncHandler(async (req, res) => {
   const { targetUserId } = req.body;
   if (!targetUserId) {

@@ -22,6 +22,8 @@ const userSchema = new mongoose.Schema({
   }],
   zodiacSign: { type: String },
   moonSign: { type: String },
+  mulank: { type: Number },
+  bhagyank: { type: Number },
   likes: [{ type: mongoose.Schema.Types.ObjectId, ref: 'User' }],
   passes: [{ type: mongoose.Schema.Types.ObjectId, ref: 'User' }],
   blockedUsers: [{ type: mongoose.Schema.Types.ObjectId, ref: 'User' }],
