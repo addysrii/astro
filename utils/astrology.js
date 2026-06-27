@@ -99,5 +99,6 @@ function getZodiacCompatibility(sign1, sign2) {
 
 module.exports = {
   getZodiacSign,
-  getZodiacCompatibility
+  getZodiacCompatibility,
+  ELEMENTS
 };

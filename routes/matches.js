@@ -4,7 +4,7 @@ const asyncHandler = require('express-async-handler');
 const Match = require('../models/Match');
 const User = require('../models/User');
 const { protect } = require('../middleware/auth');
-const { getZodiacCompatibility } = require('../utils/astrology');
+const { getZodiacCompatibility, ELEMENTS } = require('../utils/astrology');
 
 // Helper to compute compatibility score and badges
 function computeCompatibility(user, candidate) {
@@ -152,6 +152,7 @@ router.get('/', protect, asyncHandler(async (req, res) => {
 // GET candidate matches (recommendations)
 router.get('/recommendations', protect, asyncHandler(async (req, res) => {
   const currentUser = req.user;
+  const { minScore, elements, minAge, maxAge } = req.query;
   
   // Find users who have blocked the current user
   const blockedMe = await User.find({ blockedUsers: currentUser._id }).select('_id');
@@ -177,7 +178,7 @@ router.get('/recommendations', protect, asyncHandler(async (req, res) => {
   }).select('-password');
 
   // Compute scores
-  const suggestions = candidates.map(candidate => {
+  let suggestions = candidates.map(candidate => {
     const analysis = computeCompatibility(currentUser, candidate);
     return {
       user: candidate,
@@ -187,6 +188,42 @@ router.get('/recommendations', protect, asyncHandler(async (req, res) => {
       breakdown: analysis.breakdown
     };
   });
+
+  // Filter by minScore
+  if (minScore) {
+    const minVal = parseInt(minScore);
+    suggestions = suggestions.filter(s => s.score >= minVal);
+  }
+
+  // Filter by elements
+  if (elements) {
+    const elementList = elements.split(',').map(e => e.trim());
+    suggestions = suggestions.filter(s => {
+      const candidateElement = ELEMENTS[s.user.zodiacSign] || 'Unknown';
+      return elementList.includes(candidateElement);
+    });
+  }
+
+  // Filter by age
+  if (minAge || maxAge) {
+    const getAge = (dobString) => {
+      if (!dobString) return 25;
+      const today = new Date();
+      const birthDate = new Date(dobString);
+      let age = today.getFullYear() - birthDate.getFullYear();
+      const m = today.getMonth() - birthDate.getMonth();
+      if (m < 0 || (m === 0 && today.getDate() < birthDate.getDate())) {
+        age--;
+      }
+      return age;
+    };
+    suggestions = suggestions.filter(s => {
+      const age = getAge(s.user.dob);
+      const min = minAge ? parseInt(minAge) : 18;
+      const max = maxAge ? parseInt(maxAge) : 100;
+      return age >= min && age <= max;
+    });
+  }
 
   // Sort by score descending
   suggestions.sort((a, b) => b.score - a.score);
