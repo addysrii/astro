@@ -4,6 +4,7 @@ const asyncHandler = require('express-async-handler');
 const Message = require('../models/Message');
 const User = require('../models/User');
 const { protect } = require('../middleware/auth');
+const { createNotification } = require('../utils/notifications');
 
 // Send message
 router.post('/', protect, asyncHandler(async (req, res) => {
@@ -30,6 +31,16 @@ router.post('/', protect, asyncHandler(async (req, res) => {
   }
 
   const message = await Message.create({ from: req.user._id, to, text });
+
+  // Send message push and in-app notification
+  await createNotification({
+    recipient: to,
+    sender: req.user._id,
+    type: 'message',
+    title: `${currentUser.name || 'New Message'} 💬`,
+    body: text.length > 65 ? `${text.substring(0, 65)}...` : text,
+    data: { senderId: req.user._id.toString() }
+  });
 
   // Broadcast via Socket.io
   const io = req.app.get('io');

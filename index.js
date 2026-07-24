@@ -1,3 +1,4 @@
+console.log('Starting Astro Backend Server...');
 require('dotenv').config();
 const express = require('express');
 const morgan = require('morgan');
@@ -11,7 +12,7 @@ app.use(morgan('dev'));
 app.use(cors());
 app.use(express.json({ limit: '10mb' }));
 app.use(express.urlencoded({ limit: '10mb', extended: true }));
-
+console.log("yes")
 // Connect to MongoDB
 connectDB();
 
@@ -58,6 +59,7 @@ app.use('/api/auth', require('./routes/auth'));
 app.use('/api/users', require('./routes/users'));
 app.use('/api/matches', require('./routes/matches'));
 app.use('/api/messages', require('./routes/messages'));
+app.use('/api/notifications', require('./routes/notifications'));
 
 const PORT = process.env.PORT || 4000;
 server.listen(PORT, () => console.log(`Server listening on port ${PORT}`));

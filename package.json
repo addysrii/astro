@@ -5,7 +5,9 @@
   "license": "MIT",
   "scripts": {
     "start": "node index.js",
-    "dev": "nodemon index.js"
+    "dev": "nodemon index.js",
+    "clean-db": "node utils/cleanDb.js",
+    "seed-db": "node utils/seedDb.js"
   },
   "dependencies": {
     "bcryptjs": "^2.4.3",

@@ -22,6 +22,15 @@ const userSchema = new mongoose.Schema({
   }],
   zodiacSign: { type: String },
   moonSign: { type: String },
+  education: { type: String },
+  profession: { type: String },
+  religion: { type: String },
+  smoke: { type: String },
+  drink: { type: String },
+  birthTime: { type: String },
+  birthCity: { type: String },
+  astro: { type: Boolean },
+  pers: { type: mongoose.Schema.Types.Mixed, default: {} },
   mulank: { type: Number },
   bhagyank: { type: Number },
   latitude: { type: Number },
@@ -29,6 +38,7 @@ const userSchema = new mongoose.Schema({
   likes: [{ type: mongoose.Schema.Types.ObjectId, ref: 'User' }],
   passes: [{ type: mongoose.Schema.Types.ObjectId, ref: 'User' }],
   blockedUsers: [{ type: mongoose.Schema.Types.ObjectId, ref: 'User' }],
+  pushToken: { type: String },
   createdAt: { type: Date, default: Date.now }
 });
 

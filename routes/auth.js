@@ -55,7 +55,10 @@ router.post('/register', asyncHandler(async (req, res) => {
   const hashed = await bcrypt.hash(password, salt);
   const user = await User.create({ name, email, password: hashed });
   const token = jwt.sign({ id: user._id }, process.env.JWT_SECRET, { expiresIn: '30d' });
-  res.json({ token, user: { id: user._id, name: user.name, email: user.email } });
+  const userResponse = user.toObject();
+  userResponse.id = user._id.toString();
+  delete userResponse.password;
+  res.json({ token, user: userResponse });
 }));
 
 // Login
@@ -72,10 +75,55 @@ router.post('/login', asyncHandler(async (req, res) => {
     throw new Error('Invalid credentials');
   }
   const token = jwt.sign({ id: user._id }, process.env.JWT_SECRET, { expiresIn: '30d' });
-  res.json({ token, user: { id: user._id, name: user.name, email: user.email } });
+  const userResponse = user.toObject();
+  userResponse.id = user._id.toString();
+  delete userResponse.password;
+  res.json({ token, user: userResponse });
 }));
 
-// Send OTP
+// Google OAuth / Sign In
+router.post('/google', asyncHandler(async (req, res) => {
+  const { email, name, photo, googleId } = req.body;
+  const userEmail = email || `google_${googleId || Date.now()}@aura.app`;
+  
+  let user = await User.findOne({ email: userEmail });
+  if (!user) {
+    user = await User.create({
+      name: name || 'Rhea (Google)',
+      email: userEmail,
+      photos: photo ? [photo] : ['https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=800'],
+      location: 'Mumbai, Maharashtra'
+    });
+  }
+
+  const token = jwt.sign({ id: user._id }, process.env.JWT_SECRET || 'astrosecret', { expiresIn: '30d' });
+  const userResponse = user.toObject();
+  userResponse.id = user._id.toString();
+  delete userResponse.password;
+  res.json({ token, user: userResponse });
+}));
+
+// Apple OAuth / Sign In
+router.post('/apple', asyncHandler(async (req, res) => {
+  const { email, name, appleId } = req.body;
+  const userEmail = email || `apple_${appleId || Date.now()}@aura.app`;
+
+  let user = await User.findOne({ email: userEmail });
+  if (!user) {
+    user = await User.create({
+      name: name || 'Rhea (Apple)',
+      email: userEmail,
+      photos: ['https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=800'],
+      location: 'Mumbai, Maharashtra'
+    });
+  }
+
+  const token = jwt.sign({ id: user._id }, process.env.JWT_SECRET || 'astrosecret', { expiresIn: '30d' });
+  const userResponse = user.toObject();
+  userResponse.id = user._id.toString();
+  delete userResponse.password;
+  res.json({ token, user: userResponse });
+}));
 router.post('/send-otp', asyncHandler(async (req, res) => {
   const { phone } = req.body;
   if (!phone) {
