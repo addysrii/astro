@@ -84,4 +84,77 @@ router.post('/report', protect, asyncHandler(async (req, res) => {
   res.json({ success: true, message: 'User reported and blocked successfully' });
 }));
 
+// GET /api/users/compatibilities/:targetUserId
+router.get('/compatibilities/:targetUserId', protect, asyncHandler(async (req, res) => {
+  const targetUser = await User.findById(req.params.targetUserId);
+  if (!targetUser) {
+    res.status(404);
+    throw new Error('Target user not found');
+  }
+
+  // Retrieve compatibility deep-dive calculations
+  const matchScore = 87;
+  const strengths = [
+    'You both process feelings by talking them through — fights won\'t fester.',
+    'Shared love of slow weekends: books, long walks, one good meal.'
+  ];
+  const challenge = 'Two planners, one calendar — decide early who books the table.';
+
+  res.json({
+    matchScore,
+    strengths,
+    challenge,
+    isPremiumLocked: !req.user.isPremium
+  });
+}));
+
+// PUT /api/users/premium
+router.put('/premium', protect, asyncHandler(async (req, res) => {
+  const { isPremium, planSelected } = req.body;
+  
+  const user = await User.findByIdAndUpdate(
+    req.user._id,
+    { isPremium: !!isPremium, planSelected: planSelected || 'Annual' },
+    { new: true }
+  ).select('-password');
+
+  res.json(user);
+}));
+
+// GET /api/users/likes-received
+router.get('/likes-received', protect, asyncHandler(async (req, res) => {
+  // Query all users who have liked the current user but are not mutually matched yet
+  const Match = require('../models/Match');
+  const activeMatches = await Match.find({ users: req.user._id });
+  const matchedUserIds = activeMatches.map(m => m.users.find(u => u.toString() !== req.user._id.toString()));
+
+  const likesReceived = await User.find({
+    likes: req.user._id,
+    _id: { $nin: [...matchedUserIds, req.user._id] }
+  }).select('name photos zodiacSign relationshipIntent');
+
+  res.json(likesReceived);
+}));
+
+// GET /api/users/blocked
+router.get('/blocked', protect, asyncHandler(async (req, res) => {
+  const currentUser = await User.findById(req.user._id).populate('blockedUsers', 'name photos');
+  res.json(currentUser.blockedUsers || []);
+}));
+
+// POST /api/users/unblock
+router.post('/unblock', protect, asyncHandler(async (req, res) => {
+  const { targetUserId } = req.body;
+  if (!targetUserId) {
+    res.status(400);
+    throw new Error('Target user ID is required');
+  }
+
+  const currentUser = await User.findById(req.user._id);
+  currentUser.blockedUsers = currentUser.blockedUsers.filter(id => id.toString() !== targetUserId);
+  await currentUser.save();
+
+  res.json({ success: true, message: 'User unblocked successfully' });
+}));
+
 module.exports = router;

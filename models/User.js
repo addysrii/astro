@@ -39,6 +39,12 @@ const userSchema = new mongoose.Schema({
   passes: [{ type: mongoose.Schema.Types.ObjectId, ref: 'User' }],
   blockedUsers: [{ type: mongoose.Schema.Types.ObjectId, ref: 'User' }],
   pushToken: { type: String },
+  isPremium: { type: Boolean, default: false },
+  planSelected: { type: String, default: 'Annual' },
+  notifMatches: { type: Boolean, default: true },
+  notifMessages: { type: Boolean, default: true },
+  notifNudges: { type: Boolean, default: true },
+  notifMarketing: { type: Boolean, default: false },
   createdAt: { type: Date, default: Date.now }
 });
 
