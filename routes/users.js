@@ -12,6 +12,14 @@ router.get('/me', protect, asyncHandler(async (req, res) => {
 router.put('/me', protect, asyncHandler(async (req, res) => {
   const updates = req.body;
   
+  if (updates.phone) {
+    const existingWithPhone = await User.findOne({ phone: updates.phone, _id: { $ne: req.user._id } });
+    if (existingWithPhone) {
+      existingWithPhone.phone = undefined;
+      await existingWithPhone.save();
+    }
+  }
+
   if (updates.dob) {
     updates.zodiacSign = getZodiacSign(updates.dob);
     // Assign a deterministic moon sign for high fidelity mock data if none exists

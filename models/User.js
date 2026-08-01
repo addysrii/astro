@@ -29,6 +29,14 @@ const userSchema = new mongoose.Schema({
   drink: { type: String },
   birthTime: { type: String },
   birthCity: { type: String },
+  showGenderOnProfile: { type: Boolean, default: true },
+  sexualOrientation: [{ type: String }],
+  showOrientationOnProfile: { type: Boolean, default: false },
+  height: { type: String },
+  languages: [{ type: String }],
+  workout: { type: String },
+  kids: { type: String },
+  onboardingCompleted: { type: Boolean, default: false },
   astro: { type: Boolean },
   pers: { type: mongoose.Schema.Types.Mixed, default: {} },
   mulank: { type: Number },
@@ -45,6 +53,7 @@ const userSchema = new mongoose.Schema({
   notifMessages: { type: Boolean, default: true },
   notifNudges: { type: Boolean, default: true },
   notifMarketing: { type: Boolean, default: false },
+  astroFactor: { type: Boolean, default: true },
   createdAt: { type: Date, default: Date.now }
 });
 

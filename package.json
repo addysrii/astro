@@ -7,7 +7,9 @@
     "start": "node index.js",
     "dev": "nodemon index.js",
     "clean-db": "node utils/cleanDb.js",
-    "seed-db": "node utils/seedDb.js"
+    "seed-db": "node utils/seedDb.js",
+    "android": "expo run:android",
+    "ios": "expo run:ios"
   },
   "dependencies": {
     "bcryptjs": "^2.4.3",
@@ -19,7 +21,10 @@
     "mongoose": "^7.0.5",
     "morgan": "^1.10.0",
     "socket.io": "^4.8.3",
-    "twilio": "^6.0.2"
+    "twilio": "^6.0.2",
+    "expo": "~54.0.35",
+    "react": "19.1.0",
+    "react-native": "0.81.5"
   },
   "devDependencies": {
     "nodemon": "^2.0.22"

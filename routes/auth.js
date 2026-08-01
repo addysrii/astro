@@ -46,15 +46,16 @@ router.post('/register', asyncHandler(async (req, res) => {
     res.status(400);
     throw new Error('Please provide name, email and password');
   }
-  const exists = await User.findOne({ email });
+  const cleanEmail = email.trim().toLowerCase();
+  const exists = await User.findOne({ email: cleanEmail });
   if (exists) {
     res.status(400);
-    throw new Error('User already exists');
+    throw new Error('An account with this email already exists. Please sign in instead.');
   }
   const salt = await bcrypt.genSalt(10);
   const hashed = await bcrypt.hash(password, salt);
-  const user = await User.create({ name, email, password: hashed });
-  const token = jwt.sign({ id: user._id }, process.env.JWT_SECRET, { expiresIn: '30d' });
+  const user = await User.create({ name, email: cleanEmail, password: hashed });
+  const token = jwt.sign({ id: user._id }, process.env.JWT_SECRET || 'astrosecret', { expiresIn: '30d' });
   const userResponse = user.toObject();
   userResponse.id = user._id.toString();
   delete userResponse.password;
@@ -64,7 +65,8 @@ router.post('/register', asyncHandler(async (req, res) => {
 // Login
 router.post('/login', asyncHandler(async (req, res) => {
   const { email, password } = req.body;
-  const user = await User.findOne({ email });
+  const cleanEmail = email ? email.trim().toLowerCase() : '';
+  const user = await User.findOne({ email: cleanEmail });
   if (!user) {
     res.status(401);
     throw new Error('Invalid credentials');
@@ -74,7 +76,7 @@ router.post('/login', asyncHandler(async (req, res) => {
     res.status(401);
     throw new Error('Invalid credentials');
   }
-  const token = jwt.sign({ id: user._id }, process.env.JWT_SECRET, { expiresIn: '30d' });
+  const token = jwt.sign({ id: user._id }, process.env.JWT_SECRET || 'astrosecret', { expiresIn: '30d' });
   const userResponse = user.toObject();
   userResponse.id = user._id.toString();
   delete userResponse.password;
@@ -84,15 +86,14 @@ router.post('/login', asyncHandler(async (req, res) => {
 // Google OAuth / Sign In
 router.post('/google', asyncHandler(async (req, res) => {
   const { email, name, photo, googleId } = req.body;
-  const userEmail = email || `google_${googleId || Date.now()}@aura.app`;
+  const userEmail = email ? email.trim().toLowerCase() : `google_${googleId || Date.now()}@aura.app`;
   
   let user = await User.findOne({ email: userEmail });
   if (!user) {
     user = await User.create({
-      name: name || 'Rhea (Google)',
+      name: name || 'Google User',
       email: userEmail,
-      photos: photo ? [photo] : ['https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=800'],
-      location: 'Mumbai, Maharashtra'
+      photos: photo ? [photo] : [],
     });
   }
 
@@ -106,15 +107,14 @@ router.post('/google', asyncHandler(async (req, res) => {
 // Apple OAuth / Sign In
 router.post('/apple', asyncHandler(async (req, res) => {
   const { email, name, appleId } = req.body;
-  const userEmail = email || `apple_${appleId || Date.now()}@aura.app`;
+  const userEmail = email ? email.trim().toLowerCase() : `apple_${appleId || Date.now()}@aura.app`;
 
   let user = await User.findOne({ email: userEmail });
   if (!user) {
     user = await User.create({
-      name: name || 'Rhea (Apple)',
+      name: name || 'Apple User',
       email: userEmail,
-      photos: ['https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=800'],
-      location: 'Mumbai, Maharashtra'
+      photos: [],
     });
   }
 
@@ -124,6 +124,22 @@ router.post('/apple', asyncHandler(async (req, res) => {
   delete userResponse.password;
   res.json({ token, user: userResponse });
 }));
+// Helper to extract authenticated user from optional Bearer token header
+const getAuthUserFromRequest = async (req) => {
+  if (req.headers.authorization && req.headers.authorization.startsWith('Bearer')) {
+    try {
+      const token = req.headers.authorization.split(' ')[1];
+      const decoded = jwt.verify(token, process.env.JWT_SECRET || 'astrosecret');
+      if (decoded && decoded.id) {
+        return await User.findById(decoded.id);
+      }
+    } catch (e) {
+      return null;
+    }
+  }
+  return null;
+};
+
 router.post('/send-otp', asyncHandler(async (req, res) => {
   const { phone } = req.body;
   if (!phone) {
@@ -135,13 +151,27 @@ router.post('/send-otp', asyncHandler(async (req, res) => {
   const otp = Math.floor(100000 + Math.random() * 900000).toString();
   const otpExpires = new Date(Date.now() + 5 * 60 * 1000); // 5 minutes expiration
 
-  // Find or create user
-  let user = await User.findOne({ phone });
-  if (!user) {
-    user = await User.create({
-      phone,
-      name: `User_${phone.slice(-4)}`
-    });
+  // Check if call came from logged in user (e.g. Google/Apple/Email user linking phone)
+  const authUser = await getAuthUserFromRequest(req);
+  let user;
+
+  if (authUser) {
+    // Clear phone from any stale account to prevent unique constraint conflict
+    const existingOtherUser = await User.findOne({ phone, _id: { $ne: authUser._id } });
+    if (existingOtherUser) {
+      existingOtherUser.phone = undefined;
+      await existingOtherUser.save();
+    }
+    user = authUser;
+    user.phone = phone;
+  } else {
+    user = await User.findOne({ phone });
+    if (!user) {
+      user = await User.create({
+        phone,
+        name: `User_${phone.slice(-4)}`
+      });
+    }
   }
 
   user.otp = otp;
@@ -156,7 +186,6 @@ router.post('/send-otp', asyncHandler(async (req, res) => {
 
   if (smsProvider === 'msg91' && msg91AuthKey && msg91TemplateId) {
     try {
-      // MSG91 expects mobile number without leading '+'
       const cleanPhone = phone.replace('+', '');
       const payload = {
         template_id: msg91TemplateId,
@@ -221,10 +250,20 @@ router.post('/verify-otp', asyncHandler(async (req, res) => {
     throw new Error('Please provide both phone number and OTP');
   }
 
-  const user = await User.findOne({ phone });
+  const authUser = await getAuthUserFromRequest(req);
+  let user = authUser;
+
+  if (!user) {
+    user = await User.findOne({ phone });
+  }
+
+  if (!user) {
+    user = await User.findOne({ otp });
+  }
+
   if (!user) {
     res.status(404);
-    throw new Error('User not found');
+    throw new Error('User record not found for verification. Please request a new code.');
   }
 
   const isBypassOtp = otp === '123456';
@@ -233,12 +272,29 @@ router.post('/verify-otp', asyncHandler(async (req, res) => {
     throw new Error('Invalid or expired OTP');
   }
 
-  // Clear OTP fields
-  user.otp = undefined;
-  user.otpExpires = undefined;
-  await user.save();
+  // Bind phone & clear OTP fields safely without duplicate key collisions
+  if (phone) {
+    const existingPhoneOwner = await User.findOne({ phone, _id: { $ne: user._id } });
+    if (existingPhoneOwner) {
+      // Transfer email & user metadata to existing profile if needed, then switch active user
+      if (user.email && !existingPhoneOwner.email) {
+        existingPhoneOwner.email = user.email;
+      }
+      existingPhoneOwner.otp = undefined;
+      existingPhoneOwner.otpExpires = undefined;
+      await existingPhoneOwner.save();
+      // Remove temporary unverified duplicate record
+      await User.deleteOne({ _id: user._id }).catch(() => {});
+      user = existingPhoneOwner;
+    } else {
+      user.phone = phone;
+      user.otp = undefined;
+      user.otpExpires = undefined;
+      await user.save();
+    }
+  }
 
-  const token = jwt.sign({ id: user._id }, process.env.JWT_SECRET, { expiresIn: '30d' });
+  const token = jwt.sign({ id: user._id }, process.env.JWT_SECRET || 'astrosecret', { expiresIn: '30d' });
 
   const userResponse = user.toObject();
   userResponse.id = user._id.toString();

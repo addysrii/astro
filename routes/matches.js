@@ -187,7 +187,7 @@ router.get('/recommendations', protect, asyncHandler(async (req, res) => {
     genderQuery.gender = currentUser.interestedIn;
   }
 
-  const candidates = await User.find({
+  let candidates = await User.find({
     _id: { $nin: excludedIds },
     ...genderQuery
   }).select('-password');
