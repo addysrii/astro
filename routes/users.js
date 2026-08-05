@@ -178,16 +178,24 @@ router.post('/unblock', protect, asyncHandler(async (req, res) => {
   res.json({ success: true, message: 'User unblocked and match restored successfully' });
 }));
 
-// POST /api/users/ai-vedic-chart - Compute Deterministic Vedic Birth Chart + LLM summary
+// POST /api/users/ai-vedic-chart - Compute & Cache Deterministic Vedic Birth Chart
 router.post('/ai-vedic-chart', protect, asyncHandler(async (req, res) => {
   const { getAiVedicBirthChart } = require('../utils/aiAstrology');
   const dob = req.body.dob || req.user.dob;
   const birthTime = req.body.birthTime || req.user.birthTime;
   const birthCity = req.body.birthCity || req.user.birthCity;
 
-  if (!dob || !birthTime || !birthCity) {
+  if (!dob) {
     res.status(400);
-    throw new Error('Date of birth, birth time, and birth city are required to calculate Vedic birth chart.');
+    throw new Error('Date of birth is required to calculate Vedic birth chart.');
+  }
+
+  const dobStr = typeof dob === 'string' ? dob.substring(0, 10) : new Date(dob).toISOString().substring(0, 10);
+  const birthHash = `${dobStr}_${birthTime}_${birthCity}`.toLowerCase().replace(/[^a-z0-9]/g, '');
+
+  // 1. Check if user already has a cached chart matching their exact birth details
+  if (req.user.vedicChart && req.user.vedicChart.birthHash === birthHash) {
+    return res.json({ success: true, chart: req.user.vedicChart, cached: true });
   }
 
   const userObj = {
@@ -198,8 +206,53 @@ router.post('/ai-vedic-chart', protect, asyncHandler(async (req, res) => {
     zodiacSign: req.body.zodiacSign || req.user.zodiacSign
   };
 
+  // 2. Compute Vedic birth chart
   const chartData = await getAiVedicBirthChart(userObj);
-  res.json({ success: true, chart: chartData });
+
+  // 3. Persist to MongoDB User document for instant future loads
+  req.user.vedicChart = {
+    ...chartData,
+    birthHash,
+    updatedAt: new Date()
+  };
+  req.user.zodiacSign = chartData.suryaRashi;
+  req.user.moonSign = chartData.chandraRashi;
+  req.user.mulank = chartData.mulank;
+  req.user.bhagyank = chartData.bhagyank;
+
+  await req.user.save();
+
+  res.json({ success: true, chart: chartData, cached: false });
+}));
+
+// POST /api/users/verify-face - Real-Time Biometrics Face Screening & Verification
+router.post('/verify-face', protect, asyncHandler(async (req, res) => {
+  const { verifyFaceBiometrics } = require('../services/faceVerificationService');
+  const { selfieImage } = req.body;
+
+  const profilePhoto = (req.user.photos && req.user.photos[0]) || '';
+
+  const verificationResult = await verifyFaceBiometrics({
+    selfieImage: selfieImage || profilePhoto || 'placeholder_selfie',
+    profilePhoto,
+    userName: req.user.name
+  });
+
+  if (verificationResult.isVerified) {
+    req.user.isVerified = true;
+    req.user.verifiedAt = verificationResult.verifiedAt;
+    req.user.verificationScore = verificationResult.confidenceScore;
+    req.user.verificationSelfie = selfieImage || profilePhoto;
+    await req.user.save();
+  }
+
+  res.json({
+    success: true,
+    isVerified: req.user.isVerified,
+    confidenceScore: verificationResult.confidenceScore,
+    reason: verificationResult.reason,
+    verifiedAt: req.user.verifiedAt
+  });
 }));
 
 module.exports = router;

@@ -54,6 +54,29 @@ const userSchema = new mongoose.Schema({
   notifNudges: { type: Boolean, default: true },
   notifMarketing: { type: Boolean, default: false },
   astroFactor: { type: Boolean, default: true },
+  vedicChart: {
+    suryaRashi: { type: String },
+    chandraRashi: { type: String },
+    moonLongitude: { type: Number },
+    sunLongitude: { type: Number },
+    nakshatra: { type: String },
+    nakshatraPada: { type: Number },
+    lagna: { type: String },
+    lagnaDegree: { type: Number },
+    rashiSwami: { type: String },
+    tattva: { type: String },
+    symbol: { type: String },
+    mulank: { type: Number },
+    bhagyank: { type: Number },
+    namank: { type: Number },
+    summaryText: { type: String },
+    birthHash: { type: String },
+    updatedAt: { type: Date }
+  },
+  isVerified: { type: Boolean, default: false },
+  verifiedAt: { type: Date },
+  verificationScore: { type: Number },
+  verificationSelfie: { type: String },
   createdAt: { type: Date, default: Date.now }
 });
 

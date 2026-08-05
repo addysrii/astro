@@ -103,14 +103,16 @@ async function calculateVedicBirthChart(userData) {
   const { dob, birthTime, birthCity } = userData || {};
   
   if (!dob) throw new Error('Date of Birth (dob) is required.');
-  if (!birthTime) throw new Error('Birth Time (birthTime) is required.');
-  if (!birthCity) throw new Error('Birth Place (birthCity) is required.');
+
+  const hasExactBirthTime = Boolean(birthTime && birthTime.trim());
+  const effectiveBirthTime = hasExactBirthTime ? birthTime : '12:00 PM';
+  const effectiveBirthCity = (birthCity && birthCity.trim()) ? birthCity : 'New Delhi, India';
 
   // 1. Resolve birthplace coordinates and timezone
-  const location = await resolveLocation(birthCity);
+  const location = await resolveLocation(effectiveBirthCity);
 
   // 2. Parse Local DateTime
-  const parsed = parseDateTime(dob, birthTime);
+  const parsed = parseDateTime(dob, effectiveBirthTime);
 
   // 3. Convert to exact UTC instant
   const utcDate = createUtcDate(parsed, location.tzOffsetMinutes);
@@ -131,30 +133,40 @@ async function calculateVedicBirthChart(userData) {
   const moonTropical = Astronomy.Ecliptic(moonGeo).elon;
   const moonSidereal = (moonTropical - ayanamsa + 360) % 360;
 
-  // 8. Calculate Lagna (Ascendant) Sidereal Longitude
-  const gast = Astronomy.SiderealTime(astronomyTime) * 15.0; // degrees
-  const ramc = (gast + location.lon + 360) % 360;
-  const T = astronomyTime.ut / 36525.0;
-  const eps = 23.439291 - 0.0130042 * T; // Obliquity of ecliptic
+  // 8. Calculate Lagna (Ascendant) Sidereal Longitude ONLY if birthTime is provided
+  let lagnaSiderealNorm = null;
+  let lagnaStr = null;
+  let lagnaDegree = null;
 
-  const radRamc = (ramc * Math.PI) / 180;
-  const radEps = (eps * Math.PI) / 180;
-  const radLat = (location.lat * Math.PI) / 180;
+  if (hasExactBirthTime) {
+    const gast = Astronomy.SiderealTime(astronomyTime) * 15.0; // degrees
+    const ramc = (gast + location.lon + 360) % 360;
+    const T = astronomyTime.ut / 36525.0;
+    const eps = 23.439291 - 0.0130042 * T; // Obliquity of ecliptic
 
-  const y = -Math.cos(radRamc);
-  const x = Math.sin(radRamc) * Math.cos(radEps) + Math.tan(radLat) * Math.sin(radEps);
-  const tropicalAsc = (Math.atan2(y, x) * 180 / Math.PI + 360) % 360;
-  const lagnaSidereal = (tropicalAsc - ayanamsa + 360) % 360;
+    const radRamc = (ramc * Math.PI) / 180;
+    const radEps = (eps * Math.PI) / 180;
+    const radLat = (location.lat * Math.PI) / 180;
+
+    // Spherical trigonometry for Eastern Horizon (Ascendant)
+    const y = Math.cos(radRamc);
+    const x = -Math.sin(radRamc) * Math.cos(radEps) - Math.tan(radLat) * Math.sin(radEps);
+    const tropicalAsc = (Math.atan2(y, x) * 180 / Math.PI + 360) % 360;
+    const lagnaSidereal = (tropicalAsc - ayanamsa + 360) % 360;
+    lagnaSiderealNorm = ((lagnaSidereal % 360) + 360) % 360;
+
+    const lagnaIndex = Math.floor(lagnaSiderealNorm / 30);
+    lagnaDegree = Math.round((lagnaSiderealNorm % 30) * 100) / 100;
+    const lagnaMeta = RASHIS[lagnaIndex] || RASHIS[0];
+    lagnaStr = `${lagnaMeta.name} (${lagnaMeta.english})`;
+  }
 
   // 9. Derive Rashis
   const suryaIndex = Math.floor(sunSidereal / 30);
   const chandraIndex = Math.floor(moonSidereal / 30);
-  const lagnaIndex = Math.floor(lagnaSidereal / 30);
-  const lagnaDegree = Math.round((lagnaSidereal % 30) * 100) / 100;
 
   const suryaMeta = RASHIS[suryaIndex] || RASHIS[0];
   const chandraMeta = RASHIS[chandraIndex] || RASHIS[0];
-  const lagnaMeta = RASHIS[lagnaIndex] || RASHIS[0];
 
   // 10. Derive Nakshatra & Pada
   const nakshatraSpan = 360 / 27; // 13.333333 degrees
@@ -168,7 +180,6 @@ async function calculateVedicBirthChart(userData) {
   // Bilingual Rashi Formats
   const suryaRashiStr = `${suryaMeta.name} (${suryaMeta.english})`;
   const chandraRashiStr = `${chandraMeta.name} (${chandraMeta.english})`;
-  const lagnaStr = `${lagnaMeta.name} (${lagnaMeta.english})`;
 
   return {
     suryaRashi: suryaRashiStr,

@@ -73,10 +73,11 @@ async function runAllTests() {
   console.log(`  * Lagna                    : ${adityaChart.lagna} (${adityaChart.lagnaDegree}°)`);
   console.log('--------------------------------------------------');
 
-  assert(Boolean(adityaChart.suryaRashi), 'Surya Rashi computed');
-  assert(Boolean(adityaChart.chandraRashi), 'Chandra Rashi computed');
-  assert(Boolean(adityaChart.nakshatra) && adityaChart.nakshatraPada >= 1 && adityaChart.nakshatraPada <= 4, 'Nakshatra & Pada (1-4) computed');
-  assert(Boolean(adityaChart.lagna), 'Lagna computed');
+  assert(adityaChart.suryaRashi.includes('Meena'), 'Surya Rashi is Meena (Pisces)');
+  assert(adityaChart.chandraRashi.includes('Dhanu'), 'Chandra Rashi is Dhanu (Sagittarius)');
+  assert(adityaChart.nakshatra === 'Purva Ashadha' && adityaChart.nakshatraPada === 1, 'Nakshatra is Purva Ashadha Pada 1');
+  assert(adityaChart.lagna.includes('Mithuna'), 'Lagna is Mithuna (Gemini)');
+  assert(Math.abs(adityaChart.lagnaDegree - 12.33) < 0.1, 'Lagna degree is approx 12.33°');
 
   // Test 6: Guna Breakdown totals
   console.log('\nTest 6: Ashtakoot 36 Guna Breakdown totals validation');
@@ -92,15 +93,11 @@ async function runAllTests() {
 
   assert(Math.abs(computedSum - match.gunasMatched) < 0.001, `sum(breakdown) [${computedSum}] === gunasMatched [${match.gunasMatched}]`);
 
-  // Test 7: Missing Birth Information Validation
-  console.log('\nTest 7: Missing birth information error validation');
-  let threwErr = false;
-  try {
-    await calculateVedicBirthChart({ name: 'InvalidUser', dob: '2000-01-01' }); // missing birthTime and birthCity
-  } catch (err) {
-    threwErr = true;
-  }
-  assert(threwErr, 'Throws error when birthTime or birthCity is missing');
+  // Test 7: Optional Birth Time Handling
+  console.log('\nTest 7: Optional birth time handling');
+  const noTimeChart = await calculateVedicBirthChart({ name: 'NoTimeUser', dob: '2004-04-11T00:00:00.000Z' });
+  assert(Boolean(noTimeChart.suryaRashi) && Boolean(noTimeChart.chandraRashi), 'Calculates Rashi positions without birthTime');
+  assert(noTimeChart.lagna === null, 'Sets lagna to null when birthTime is not provided');
 
   // Test 8: Zero-valued compatibility fields
   console.log('\nTest 8: Zero-valued Guna fields handling (nullish coalescing)');
