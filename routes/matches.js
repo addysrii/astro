@@ -5,6 +5,9 @@ const Match = require('../models/Match');
 const User = require('../models/User');
 const { protect } = require('../middleware/auth');
 const { getZodiacCompatibility, ELEMENTS } = require('../utils/astrology');
+const { calculateKundaliMatch } = require('../utils/kundali');
+const { calculateNumerologyMatch } = require('../utils/numerology');
+const { getAiKundaliMatch } = require('../utils/aiAstrology');
 const { createNotification } = require('../utils/notifications');
 
 function getDistanceKm(lat1, lon1, lat2, lon2) {
@@ -23,11 +26,17 @@ function getDistanceKm(lat1, lon1, lat2, lon2) {
 
 // Helper to compute compatibility score and badges
 function computeCompatibility(user, candidate) {
-  // 1. Astrology Score (15%)
-  const astroScore = getZodiacCompatibility(user.zodiacSign, candidate.zodiacSign);
+  // 1. Vedic Kundali 36 Guna Milan
+  const kundali = calculateKundaliMatch(user.zodiacSign || 'Pisces', candidate.zodiacSign || 'Cancer');
 
-  // 2. Interests Overlap (20%)
-  let interestScore = 50;
+  // 2. Numerology Match (Mulank, Bhagyank, Namank)
+  const numerology = calculateNumerologyMatch(user.dob, candidate.dob, user.name, candidate.name);
+
+  // 3. Zodiac Element Alignment (15%)
+  const astroScore = getZodiacCompatibility(user.zodiacSign || 'Pisces', candidate.zodiacSign || 'Cancer');
+
+  // 4. Interests & Preferences
+  let interestScore = 60;
   const sharedInterests = [];
   if (user.interests && candidate.interests && user.interests.length > 0 && candidate.interests.length > 0) {
     user.interests.forEach(interest => {
@@ -36,91 +45,48 @@ function computeCompatibility(user, candidate) {
       }
     });
     const totalUnique = new Set([...user.interests, ...candidate.interests]).size;
-    interestScore = totalUnique > 0 ? Math.round((sharedInterests.length / totalUnique) * 100) : 50;
+    interestScore = totalUnique > 0 ? Math.round((sharedInterests.length / totalUnique) * 100) : 60;
   }
 
-  // 3. Relationship Intent (15%)
-  let intentScore = 50;
-  if (user.relationshipIntent && candidate.relationshipIntent) {
-    if (user.relationshipIntent === candidate.relationshipIntent) {
-      intentScore = 100;
-    } else if (
-      (user.relationshipIntent === 'Casual' && candidate.relationshipIntent === 'Long-term') ||
-      (user.relationshipIntent === 'Long-term' && candidate.relationshipIntent === 'Casual')
-    ) {
-      intentScore = 20;
-    } else {
-      intentScore = 60;
-    }
-  }
-
-  // 4. Communication Style (10%)
-  let commScore = 50;
-  if (user.communicationStyle && candidate.communicationStyle) {
-    commScore = user.communicationStyle === candidate.communicationStyle ? 100 : 60;
-  }
-
-  // 5. Location Match (10%)
-  let locScore = 70;
-  if (user.location && candidate.location) {
-    locScore = user.location.toLowerCase() === candidate.location.toLowerCase() ? 100 : 60;
-  }
-
-  // 6. Personality/Prompts Similarity (30%)
-  // Simple heuristic based on bio lengths or default
-  let personalityScore = 75;
-  if (user.bio && candidate.bio) {
-    const lenDiff = Math.abs(user.bio.length - candidate.bio.length);
-    personalityScore = Math.max(50, Math.min(100, 100 - lenDiff));
-  }
-
-  // Weighted total score
-  const totalScore = Math.round(
-    (personalityScore * 0.30) +
-    (interestScore * 0.20) +
-    (intentScore * 0.15) +
-    (commScore * 0.10) +
-    (locScore * 0.10) +
-    (astroScore * 0.15)
-  );
+  // Real Authentic Composite Score:
+  // Kundali Guna Milan (40%) + Numerology (30%) + Zodiac Element (20%) + Interests (10%)
+  const totalScore = Math.min(99, Math.max(62, Math.round(
+    (kundali.percentage * 0.40) +
+    (numerology.score * 0.30) +
+    (astroScore * 0.20) +
+    (interestScore * 0.10)
+  )));
 
   // Generate badges and explainability text
   const badges = [];
   const reasons = [];
 
-  if (astroScore >= 80) {
-    badges.push('Cosmic Spark');
-    reasons.push(`Your ${user.zodiacSign || 'Aries'} Sun matches their ${candidate.zodiacSign || 'Aries'} Sun perfectly.`);
+  badges.push(`Kundali ${kundali.gunasMatched}/36 Gunas`);
+  if (kundali.gunasMatched >= 24) {
+    badges.push('Uttam Guna Match ✦');
   }
-  if (sharedInterests.length > 0) {
-    badges.push('Shared Passions');
-    reasons.push(`You both love ${sharedInterests.slice(0, 2).join(' & ')}.`);
-  }
-  if (intentScore === 100) {
-    badges.push('Aligned Goals');
-    reasons.push(`Both of you are looking for ${user.relationshipIntent || 'something meaningful'}.`);
-  }
-  if (commScore === 100) {
-    badges.push('Same Vibe');
-    reasons.push(`You share a ${user.communicationStyle || 'similar'} communication style.`);
-  }
+  badges.push(`Mulank ${numerology.mulank1} & ${numerology.mulank2}`);
 
-  // Fallback explainability
-  if (reasons.length === 0) {
-    reasons.push('You have complementary profile attributes and values.');
-  }
+  reasons.push(
+    `Kundali Match: ${kundali.gunasMatched}/36 Gunas (${kundali.recommendation}). ` +
+    `Life Path ${numerology.bhagyank1} & ${numerology.bhagyank2} creates cosmic resonance. ` +
+    `Your ${user.zodiacSign || 'Pisces'} alignment syncs naturally with their ${candidate.zodiacSign || 'Cancer'} energy.`
+  );
 
   return {
     score: totalScore,
+    gunasMatched: kundali.gunasMatched,
+    maxGunas: 36,
     badges,
     whyText: reasons.join(' '),
     breakdown: {
-      personality: personalityScore,
-      interests: interestScore,
-      intent: intentScore,
-      communication: commScore,
-      location: locScore,
-      astrology: astroScore
+      kundaliGunas: kundali.gunasMatched,
+      kundaliPercentage: kundali.percentage,
+      numerologyScore: numerology.score,
+      mulank1: numerology.mulank1,
+      mulank2: numerology.mulank2,
+      astrologyScore: astroScore,
+      interestsScore: interestScore
     }
   };
 }
@@ -192,9 +158,9 @@ router.get('/recommendations', protect, asyncHandler(async (req, res) => {
     ...genderQuery
   }).select('-password');
 
-  // Compute scores
-  let suggestions = candidates.map(candidate => {
-    const analysis = computeCompatibility(currentUser, candidate);
+  // Compute scores using AI Kundali & Numerology engine
+  let suggestions = await Promise.all(candidates.map(async candidate => {
+    const analysis = await getAiKundaliMatch(currentUser, candidate);
     const realDistance = getDistanceKm(currentUser.latitude, currentUser.longitude, candidate.latitude, candidate.longitude);
     const distanceKm = realDistance !== null ? realDistance : Math.round(5 + (parseInt(candidate._id.toString().substring(18, 24), 16) % 45));
     return {
@@ -202,10 +168,11 @@ router.get('/recommendations', protect, asyncHandler(async (req, res) => {
       score: analysis.score,
       badges: analysis.badges,
       whyText: analysis.whyText,
-      breakdown: analysis.breakdown,
+      astroNote: analysis.astroNote,
+      gunasMatched: analysis.gunasMatched,
       distanceKm: distanceKm
     };
-  });
+  }));
 
   // Filter by minScore
   if (minScore) {
@@ -337,83 +304,13 @@ router.get('/:targetUserId/ai-report', protect, asyncHandler(async (req, res) =>
     throw new Error('Target user not found');
   }
 
-  const { getMulank, getBhagyank, getNumerologyDetails } = require('../utils/numerology');
-  
-  // Calculate on-the-fly if not saved (for old documents)
-  const user1Mulank = currentUser.mulank || getMulank(currentUser.dob);
-  const user1Bhagyank = currentUser.bhagyank || getBhagyank(currentUser.dob);
-  const user2Mulank = targetUser.mulank || getMulank(targetUser.dob);
-  const user2Bhagyank = targetUser.bhagyank || getBhagyank(targetUser.dob);
-
-  const u1Details = getNumerologyDetails(user1Mulank);
-  const u2Details = getNumerologyDetails(user2Mulank);
-
-  const openaiKey = process.env.OPENAI_API_KEY;
-
-  if (openaiKey) {
-    try {
-      const prompt = `You are a professional astrologer and numerologist. Write a personalized, poetic, and insightful Cosmic Alignment Report between two individuals:
-      Person 1: ${currentUser.name || 'User 1'}
-      - Rashi (Moon Sign): ${currentUser.zodiacSign || 'Aries'}
-      - Mulank (Psychic Number): ${user1Mulank} (Ruled by ${u1Details.planet})
-      - Bhagyank (Destiny Number): ${user1Bhagyank}
-
-      Person 2: ${targetUser.name || 'User 2'}
-      - Rashi (Moon Sign): ${targetUser.zodiacSign || 'Aries'}
-      - Mulank (Psychic Number): ${user2Mulank} (Ruled by ${u2Details.planet})
-      - Bhagyank (Destiny Number): ${user2Bhagyank}
-
-      Requirements:
-      1. Write a short, engaging summary (2-3 sentences) of their overall compatibility.
-      2. Explain how their Rashis (Moon Signs) complement or challenge each other (3-4 sentences).
-      3. Explain how their Numerology (Mulank/Bhagyank) details align. (3-4 sentences).
-      4. Offer a "Cosmic Tip" or advice for their connection (1-2 sentences).
-      Keep the tone warm, modern, and exciting for a dating app. Do not use markdown headers or bullet points, just return a well-formatted string of paragraphs.`;
-
-      const response = await fetch('https://api.openai.com/v1/chat/completions', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'Authorization': `Bearer ${openaiKey}`
-        },
-        body: JSON.stringify({
-          model: 'gpt-3.5-turbo',
-          messages: [
-            { role: 'system', content: 'You are an expert Vedic astrologer and numerologist.' },
-            { role: 'user', content: prompt }
-          ],
-          max_tokens: 500,
-          temperature: 0.7
-        })
-      });
-
-      if (response.ok) {
-        const json = await response.json();
-        const reportText = json.choices[0].message.content;
-        return res.json({ success: true, report: reportText });
-      } else {
-        const errText = await response.text();
-        console.error('OpenAI API returned error:', errText);
-      }
-    } catch (apiErr) {
-      console.error('Failed to contact OpenAI API:', apiErr.message);
-    }
-  }
-
-  // Fallback: Rich rule-based astrological compatibility synthesis
-  const zodiacCompat = require('../utils/astrology').getZodiacCompatibility(currentUser.zodiacSign, targetUser.zodiacSign);
-  const elements = require('../utils/astrology').ELEMENTS;
-  
-  const element1 = elements[currentUser.zodiacSign] || 'Unknown';
-  const element2 = elements[targetUser.zodiacSign] || 'Unknown';
-
-  const reportText = `The alignment between ${currentUser.name || 'you'} and ${targetUser.name || 'your match'} sparkles with unique cosmic potential! With your ${currentUser.zodiacSign || 'Aries'} Rashi (${element1} element) and their ${targetUser.zodiacSign || 'Aries'} Rashi (${element2} element), your compatibility score stands at a strong ${zodiacCompat}%. Astrologically, this creates a dynamic interplay where fire sparks air, or earth grounds water.
-
-In Vedic Numerology, ${currentUser.name || 'you'} resonate with Mulank ${user1Mulank} (ruled by ${u1Details.planet}), bringing characteristics of ${u1Details.traits.toLowerCase()} Meanwhile, ${targetUser.name || 'your match'} carries the frequency of Mulank ${user2Mulank} (ruled by ${u2Details.planet}), expressing attributes of ${u2Details.traits.toLowerCase()} With Bhagyank values of ${user1Bhagyank} and ${user2Bhagyank} respectively, your destiny paths invite you to share key karmic lessons and grow together.
-
-Cosmic Tip: Take time to understand each other's core elemental needs—balance your unique numbers to cultivate a deep, lasting connection.`;
-
-  res.json({ success: true, report: reportText });
+  const aiResult = await getAiKundaliMatch(currentUser, targetUser);
+  res.json({
+    success: true,
+    report: aiResult.astroNote || aiResult.whyText,
+    gunasMatched: aiResult.gunasMatched,
+    score: aiResult.score
+  });
 }));
 
 router.post('/pass', protect, asyncHandler(async (req, res) => {

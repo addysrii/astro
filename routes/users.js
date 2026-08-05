@@ -159,10 +159,23 @@ router.post('/unblock', protect, asyncHandler(async (req, res) => {
   }
 
   const currentUser = await User.findById(req.user._id);
-  currentUser.blockedUsers = currentUser.blockedUsers.filter(id => id.toString() !== targetUserId);
+  currentUser.blockedUsers = (currentUser.blockedUsers || []).filter(id => id.toString() !== targetUserId);
   await currentUser.save();
 
-  res.json({ success: true, message: 'User unblocked successfully' });
+  // Restore Match record so conversation reappears in ChatScreen with past message history preserved
+  const Match = require('../models/Match');
+  let existingMatch = await Match.findOne({
+    users: { $all: [req.user._id, targetUserId] }
+  });
+
+  if (!existingMatch) {
+    await Match.create({
+      users: [req.user._id, targetUserId],
+      score: 88
+    });
+  }
+
+  res.json({ success: true, message: 'User unblocked and match restored successfully' });
 }));
 
 module.exports = router;

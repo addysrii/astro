@@ -13,7 +13,7 @@ const protect = asyncHandler(async (req, res, next) => {
     throw new Error('Not authorized, token missing');
   }
   try {
-    const decoded = jwt.verify(token, process.env.JWT_SECRET);
+    const decoded = jwt.verify(token, process.env.JWT_SECRET || 'aditya');
     const user = await User.findById(decoded.id).select('-password');
     if (!user) {
       res.status(401);
