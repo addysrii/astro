@@ -1,3 +1,5 @@
+// Deterministic Vedic Numerology Module (Mulank, Bhagyank, Namank)
+
 const NUMEROLOGY_MAP = {
   1: { planet: 'Sun (Surya)', traits: 'Leadership, independence, ambition, pioneering spirit.' },
   2: { planet: 'Moon (Chandra)', traits: 'Intuition, diplomacy, sensitivity, cooperation and harmony.' },
@@ -10,40 +12,56 @@ const NUMEROLOGY_MAP = {
   9: { planet: 'Mars (Mangal)', traits: 'Courage, vitality, compassion, passion and defensive strength.' }
 };
 
+/**
+ * Extracts YYYY, MM, DD safely from MongoDB ISO DOB string without calendar date shift
+ */
+function parseDobParts(dobString) {
+  if (!dobString) return null;
+  let str = '';
+  if (typeof dobString === 'string') {
+    str = dobString.substring(0, 10);
+  } else if (dobString instanceof Date && !isNaN(dobString.getTime())) {
+    str = dobString.toISOString().substring(0, 10);
+  }
+  const parts = str.split('-');
+  if (parts.length === 3) {
+    const year = parseInt(parts[0], 10);
+    const month = parseInt(parts[1], 10);
+    const day = parseInt(parts[2], 10);
+    if (year && month && day) {
+      return { year, month, day };
+    }
+  }
+  return null;
+}
+
 function getMulank(dobString) {
-  if (!dobString) return 1;
-  const date = new Date(dobString);
-  if (isNaN(date.getTime())) return 1;
-  const day = date.getUTCDate();
-  let sum = day;
+  const p = parseDobParts(dobString);
+  if (!p) return 1;
+  let sum = p.day;
   while (sum > 9) {
-    sum = sum.toString().split('').reduce((acc, d) => acc + parseInt(d), 0);
+    sum = sum.toString().split('').reduce((acc, d) => acc + parseInt(d, 10), 0);
   }
   return sum;
 }
 
 function getBhagyank(dobString) {
-  if (!dobString) return 1;
-  const date = new Date(dobString);
-  if (isNaN(date.getTime())) return 1;
-  const day = date.getUTCDate();
-  const month = date.getUTCMonth() + 1;
-  const year = date.getUTCFullYear();
-  
-  const fullStr = `${day}${month}${year}`;
+  const p = parseDobParts(dobString);
+  if (!p) return 1;
+  const fullStr = `${p.day}${p.month}${p.year}`;
   let sum = fullStr.split('').reduce((acc, char) => {
-    const digit = parseInt(char);
+    const digit = parseInt(char, 10);
     return isNaN(digit) ? acc : acc + digit;
   }, 0);
   
   while (sum > 9) {
-    sum = sum.toString().split('').reduce((acc, d) => acc + parseInt(d), 0);
+    sum = sum.toString().split('').reduce((acc, d) => acc + parseInt(d, 10), 0);
   }
   return sum;
 }
 
 function getNamank(name) {
-  if (!name) return 5;
+  if (!name || typeof name !== 'string') return 5;
   const map = { a:1, j:1, s:1, b:2, k:2, t:2, c:3, l:3, u:3, d:4, m:4, v:4, e:5, n:5, w:5, f:6, o:6, x:6, g:7, p:7, y:7, h:8, q:8, z:8, i:9, r:9 };
   const str = name.toLowerCase().replace(/[^a-z]/g, '');
   let sum = 0;
@@ -51,7 +69,7 @@ function getNamank(name) {
     sum += map[str[i]] || 1;
   }
   while (sum > 9) {
-    sum = sum.toString().split('').reduce((acc, d) => acc + parseInt(d), 0);
+    sum = sum.toString().split('').reduce((acc, d) => acc + parseInt(d, 10), 0);
   }
   return sum || 5;
 }
@@ -100,14 +118,10 @@ function calculateNumerologyMatch(dob1, dob2, name1, name2) {
   };
 }
 
-function getNumerologyDetails(number) {
-  return NUMEROLOGY_MAP[number] || { planet: 'Unknown', traits: 'Balanced and unique cosmic traits.' };
-}
-
 module.exports = {
   getMulank,
   getBhagyank,
   getNamank,
   calculateNumerologyMatch,
-  getNumerologyDetails
+  NUMEROLOGY_MAP
 };

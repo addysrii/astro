@@ -178,4 +178,28 @@ router.post('/unblock', protect, asyncHandler(async (req, res) => {
   res.json({ success: true, message: 'User unblocked and match restored successfully' });
 }));
 
+// POST /api/users/ai-vedic-chart - Compute Deterministic Vedic Birth Chart + LLM summary
+router.post('/ai-vedic-chart', protect, asyncHandler(async (req, res) => {
+  const { getAiVedicBirthChart } = require('../utils/aiAstrology');
+  const dob = req.body.dob || req.user.dob;
+  const birthTime = req.body.birthTime || req.user.birthTime;
+  const birthCity = req.body.birthCity || req.user.birthCity;
+
+  if (!dob || !birthTime || !birthCity) {
+    res.status(400);
+    throw new Error('Date of birth, birth time, and birth city are required to calculate Vedic birth chart.');
+  }
+
+  const userObj = {
+    name: req.body.name || req.user.name,
+    dob,
+    birthTime,
+    birthCity,
+    zodiacSign: req.body.zodiacSign || req.user.zodiacSign
+  };
+
+  const chartData = await getAiVedicBirthChart(userObj);
+  res.json({ success: true, chart: chartData });
+}));
+
 module.exports = router;

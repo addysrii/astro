@@ -329,4 +329,18 @@ router.post('/pass', protect, asyncHandler(async (req, res) => {
   res.json({ success: true });
 }));
 
+// POST /api/matches/ai-kundali-sync - Compute Deterministic Ashtakoot 36 Guna Milan + LLM explanation
+router.post('/ai-kundali-sync', protect, asyncHandler(async (req, res) => {
+  const currentUser = await User.findById(req.user._id);
+  const otherUser = req.body.otherUser || {};
+  
+  if (!currentUser?.dob || !otherUser?.dob) {
+    res.status(400);
+    throw new Error('Both users must have a valid date of birth (dob) for Ashtakoot Kundali matching.');
+  }
+
+  const result = await getAiKundaliMatch(currentUser, otherUser);
+  res.json({ success: true, ...result });
+}));
+
 module.exports = router;
