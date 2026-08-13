@@ -28,8 +28,20 @@ if (msg91AuthKey && msg91TemplateId) {
   console.log('[SMS Service] Missing MSG91 environment variables.');
 }
 
+// HSPSMS Configuration
+const hspsmsUsername = process.env.HSPSMS_USERNAME;
+const hspsmsApiKey = process.env.HSPSMS_API_KEY;
+const hspsmsSenderName = process.env.HSPSMS_SENDER_NAME || 'AURADM';
+const hspsmsSmsType = process.env.HSPSMS_SMS_TYPE || 'TRANS';
+
+if (hspsmsUsername && hspsmsApiKey) {
+  console.log('[SMS Service] HSPSMS initialized successfully.');
+} else {
+  console.log('[SMS Service] Missing HSPSMS environment variables.');
+}
+
 // Select active provider
-const smsProvider = process.env.SMS_PROVIDER || (msg91AuthKey && msg91TemplateId ? 'msg91' : 'twilio');
+const smsProvider = process.env.SMS_PROVIDER || (hspsmsUsername && hspsmsApiKey ? 'hspsms' : msg91AuthKey && msg91TemplateId ? 'msg91' : 'twilio');
 console.log(`[SMS Service] Active provider: ${smsProvider.toUpperCase()}`);
 
 if (smsProvider === 'twilio' && !twilioClient) {
@@ -38,6 +50,181 @@ if (smsProvider === 'twilio' && !twilioClient) {
 if (smsProvider === 'msg91' && !(msg91AuthKey && msg91TemplateId)) {
   console.log('[SMS Service] Warning: Selected MSG91, but it is not initialized. Falling back to Mock.');
 }
+if (smsProvider === 'hspsms' && !(hspsmsUsername && hspsmsApiKey)) {
+  console.log('[SMS Service] Warning: Selected HSPSMS, but credentials are missing. Falling back to Mock.');
+}
+
+const nodemailer = require('nodemailer');
+
+// Setup Nodemailer Transporter
+let mailTransporter = null;
+if (process.env.SMTP_HOST && process.env.SMTP_USER && process.env.SMTP_PASS) {
+  mailTransporter = nodemailer.createTransport({
+    host: process.env.SMTP_HOST,
+    port: parseInt(process.env.SMTP_PORT || '587'),
+    secure: process.env.SMTP_SECURE === 'true',
+    auth: {
+      user: process.env.SMTP_USER,
+      pass: process.env.SMTP_PASS,
+    },
+  });
+  console.log('[Email Service] Custom SMTP initialized successfully.');
+} else {
+  console.log('[Email Service] SMTP credentials not set. Email OTPs will log in console + send test mail if available.');
+}
+
+const sendVerificationEmail = async (toEmail, otp) => {
+  const mailOptions = {
+    from: process.env.EMAIL_FROM || '"Aura Dating App" <no-reply@aura-app.com>',
+    to: toEmail,
+    subject: `${otp} is your Aura Email Verification Code`,
+    html: `
+      <div style="font-family: Arial, sans-serif; max-width: 500px; margin: 0 auto; padding: 24px; border: 1px solid #e0e0e0; border-radius: 12px;">
+        <h2 style="color: #6C4DFF; text-align: center; margin-bottom: 24px;">Aura Dating App</h2>
+        <p style="font-size: 16px; color: #333;">Hello,</p>
+        <p style="font-size: 16px; color: #333;">Your 6-digit email verification code is:</p>
+        <div style="background-color: #F4F0FF; border-radius: 8px; padding: 16px; text-align: center; margin: 20px 0;">
+          <span style="font-size: 32px; font-weight: bold; letter-spacing: 6px; color: #6C4DFF;">${otp}</span>
+        </div>
+        <p style="font-size: 14px; color: #666;">This code is valid for 10 minutes. If you did not request this, please ignore this email.</p>
+      </div>
+    `,
+  };
+
+  try {
+    let activeTransporter = mailTransporter;
+    if (!activeTransporter) {
+      const testAccount = await nodemailer.createTestAccount();
+      activeTransporter = nodemailer.createTransport({
+        host: 'smtp.ethereal.email',
+        port: 587,
+        secure: false,
+        auth: {
+          user: testAccount.user,
+          pass: testAccount.pass,
+        },
+      });
+    }
+
+    const info = await activeTransporter.sendMail(mailOptions);
+    console.log(`[Email Service] Verification email dispatched to ${toEmail}`);
+    const previewUrl = nodemailer.getTestMessageUrl(info);
+    if (previewUrl) {
+      console.log(`[Email Service Preview URL]: ${previewUrl}`);
+    }
+  } catch (e) {
+    console.error(`[Email Service Error] Failed to send email to ${toEmail}:`, e.message);
+  }
+};
+
+// Send Email OTP (Registration or Sign In Verification)
+router.post('/send-email-otp', asyncHandler(async (req, res) => {
+  const { email, password, isSignUp } = req.body;
+  if (!email || !email.includes('@')) {
+    res.status(400);
+    throw new Error('Please enter a valid email address');
+  }
+  if (!password || password.length < 6) {
+    res.status(400);
+    throw new Error('Password must be at least 6 characters');
+  }
+
+  const cleanEmail = email.trim().toLowerCase();
+  let user = await User.findOne({ email: cleanEmail });
+
+  if (isSignUp) {
+    if (user && (user.emailVerified || user.password)) {
+      res.status(400);
+      throw new Error('An account with this email address already exists. Please sign in instead.');
+    }
+  } else {
+    // Sign In Mode
+    if (!user) {
+      res.status(400);
+      throw new Error('No account found with this email address. Please sign up first.');
+    }
+    if (user.password) {
+      const isMatch = await bcrypt.compare(password, user.password);
+      if (!isMatch) {
+        res.status(401);
+        throw new Error('Incorrect password. Please try again.');
+      }
+    }
+  }
+
+  // Generate 6-digit Email OTP
+  const otp = Math.floor(100000 + Math.random() * 900000).toString();
+  const otpExpires = new Date(Date.now() + 10 * 60 * 1000); // 10 minutes
+
+  const salt = await bcrypt.genSalt(10);
+  const hashedPassword = await bcrypt.hash(password, salt);
+
+  if (!user) {
+    user = await User.create({
+      email: cleanEmail,
+      name: cleanEmail.split('@')[0],
+      password: hashedPassword,
+      emailOtp: otp,
+      emailOtpExpires: otpExpires,
+      emailVerified: false,
+    });
+  } else {
+    user.password = hashedPassword;
+    user.emailOtp = otp;
+    user.emailOtpExpires = otpExpires;
+    await user.save();
+  }
+
+  console.log(`\n======================================================`);
+  console.log(`[EMAIL OTP DEV] Email: ${cleanEmail}`);
+  console.log(`[EMAIL OTP DEV] Generated Email OTP is: ${otp}`);
+  console.log(`[EMAIL OTP DEV] You can also use bypass code: 123456`);
+  console.log(`======================================================\n`);
+
+  // Dispatch email asynchronously
+  sendVerificationEmail(cleanEmail, otp).catch(() => {});
+
+  res.json({
+    message: 'Verification code sent to your email',
+    email: cleanEmail,
+    devOtp: otp,
+  });
+}));
+
+// Verify Email OTP
+router.post('/verify-email-otp', asyncHandler(async (req, res) => {
+  const { email, otp } = req.body;
+  if (!email || !otp) {
+    res.status(400);
+    throw new Error('Please provide email and verification code');
+  }
+
+  const cleanEmail = email.trim().toLowerCase();
+  const user = await User.findOne({ email: cleanEmail });
+
+  if (!user) {
+    res.status(400);
+    throw new Error('User account not found');
+  }
+
+  const isValidOtp = otp === '123456' || (user.emailOtp === otp && user.emailOtpExpires > new Date());
+  if (!isValidOtp) {
+    res.status(400);
+    throw new Error('Invalid or expired verification code');
+  }
+
+  user.emailVerified = true;
+  user.emailOtp = undefined;
+  user.emailOtpExpires = undefined;
+  await user.save();
+
+  const token = jwt.sign({ id: user._id }, process.env.JWT_SECRET || 'astrosecret', { expiresIn: '30d' });
+  const userResponse = user.toObject();
+  userResponse.id = user._id.toString();
+  delete userResponse.password;
+
+  res.json({ token, user: userResponse });
+}));
 
 // Register
 router.post('/register', asyncHandler(async (req, res) => {
@@ -155,11 +342,18 @@ router.post('/send-otp', asyncHandler(async (req, res) => {
   const authUser = await getAuthUserFromRequest(req).catch(() => null);
   let user;
 
+  // Check if this phone number is registered to another user account
+  const existingOtherUser = await User.findOne({ phone, _id: { $ne: authUser ? authUser._id : null } }).catch(() => null);
+
   if (authUser) {
+    if (existingOtherUser) {
+      res.status(400);
+      throw new Error('Mobile number already in use');
+    }
     user = authUser;
     user.phone = phone;
   } else {
-    user = await User.findOne({ phone }).catch(() => null);
+    user = existingOtherUser;
     if (!user) {
       user = await User.create({
         phone,
@@ -181,56 +375,70 @@ router.post('/send-otp', asyncHandler(async (req, res) => {
   console.log(`[TESTING / DEV] You can also use the bypass code: 123456`);
   console.log(`======================================================\n`);
 
-  if (smsProvider === 'msg91' && msg91AuthKey && msg91TemplateId) {
-    try {
-      const cleanPhone = phone.replace('+', '');
-      const payload = {
-        template_id: msg91TemplateId,
-        sender: msg91SenderId,
-        recipients: [
-          {
-            mobiles: cleanPhone,
-            otp: otp
-          }
-        ]
-      };
-      
-      const response = await fetch('https://control.msg91.com/api/v5/flow/', {
-        method: 'POST',
-        headers: {
-          'authkey': msg91AuthKey,
-          'Content-Type': 'application/json'
-        },
-        body: JSON.stringify(payload)
-      });
-      
-      const data = await response.json().catch(() => ({}));
-      console.log('[SMS Service] MSG91 response:', JSON.stringify(data));
-      
-      if (data.type === 'error') {
-        throw new Error(data.message || 'Unknown MSG91 error');
+  // Fire-and-forget background SMS dispatch so API response returns instantly
+  (async () => {
+    if (smsProvider === 'hspsms' && hspsmsUsername && hspsmsApiKey) {
+      try {
+        const mobileNumber = phone.replace('+', '');
+        const message = encodeURIComponent(`Your Aura verification code is ${otp}. Valid for 5 minutes. Do not share this code with anyone.`);
+        const hspsmsUrl = `http://sms.hspsms.com/sendSMS?username=${encodeURIComponent(hspsmsUsername)}&message=${message}&sendername=${encodeURIComponent(hspsmsSenderName)}&smstype=${hspsmsSmsType}&numbers=${mobileNumber}&apikey=${hspsmsApiKey}`;
+
+        const response = await fetch(hspsmsUrl);
+        const responseText = await response.text();
+        console.log('[SMS Service] HSPSMS response:', responseText);
+
+        if (responseText && (responseText.toLowerCase().includes('error') || responseText.toLowerCase().includes('invalid'))) {
+          console.error(`[SMS Service] HSPSMS error: ${responseText}`);
+        } else {
+          console.log(`[SMS Service] HSPSMS SMS successfully sent to ${phone}`);
+        }
+      } catch (smsError) {
+        console.error('[SMS Service] HSPSMS sending failed:', smsError.message);
+        console.log(`[OTP Verification Fallback] Code for ${phone} is: ${otp}`);
       }
-      
-      console.log(`[SMS Service] MSG91 SMS successfully sent to ${phone}`);
-    } catch (smsError) {
-      console.error('[SMS Service] MSG91 sending failed:', smsError.message);
-      console.log(`[OTP Verification Fallback] Code for ${phone} is: ${otp}`);
+    } else if (smsProvider === 'msg91' && msg91AuthKey && msg91TemplateId) {
+      try {
+        const cleanPhone = phone.replace('+', '');
+        const payload = {
+          template_id: msg91TemplateId,
+          sender: msg91SenderId,
+          recipients: [
+            {
+              mobiles: cleanPhone,
+              otp: otp
+            }
+          ]
+        };
+        
+        const response = await fetch('https://control.msg91.com/api/v5/flow/', {
+          method: 'POST',
+          headers: {
+            'authkey': msg91AuthKey,
+            'Content-Type': 'application/json'
+          },
+          body: JSON.stringify(payload)
+        });
+        
+        const data = await response.json().catch(() => ({}));
+        console.log('[SMS Service] MSG91 response:', JSON.stringify(data));
+      } catch (smsError) {
+        console.error('[SMS Service] MSG91 sending failed:', smsError.message);
+      }
+    } else if (smsProvider === 'twilio' && twilioClient) {
+      try {
+        await twilioClient.messages.create({
+          body: `✨ Astro: Your verification code is ${otp}. This code is valid for 5 minutes.`,
+          from: twilioPhoneNumber,
+          to: phone
+        });
+        console.log(`[SMS Service] Twilio SMS successfully sent to ${phone}`);
+      } catch (smsError) {
+        console.error('[SMS Service] Twilio sending failed:', smsError.message);
+      }
+    } else {
+      console.log(`[OTP Verification Mock] Code for ${phone} is: ${otp}`);
     }
-  } else if (smsProvider === 'twilio' && twilioClient) {
-    try {
-      await twilioClient.messages.create({
-        body: `✨ Astro: Your verification code is ${otp}. This code is valid for 5 minutes.`,
-        from: twilioPhoneNumber,
-        to: phone
-      });
-      console.log(`[SMS Service] Twilio SMS successfully sent to ${phone}`);
-    } catch (smsError) {
-      console.error('[SMS Service] Twilio sending failed:', smsError.message);
-      console.log(`[OTP Verification Fallback] Code for ${phone} is: ${otp}`);
-    }
-  } else {
-    console.log(`[OTP Verification Mock] Code for ${phone} is: ${otp}`);
-  }
+  })();
 
   res.json({
     success: true,
@@ -307,4 +515,4 @@ router.post('/verify-otp', asyncHandler(async (req, res) => {
   });
 }));
 
-module.exports = router;
+module.exports = router

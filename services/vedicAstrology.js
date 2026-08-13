@@ -103,13 +103,13 @@ async function calculateVedicBirthChart(userData) {
   const { dob, birthTime, birthCity } = userData || {};
   
   if (!dob) throw new Error('Date of Birth (dob) is required.');
+  if (!birthCity || !birthCity.trim()) throw new Error('Birth city (birthCity) is required for Vedic calculation.');
 
   const hasExactBirthTime = Boolean(birthTime && birthTime.trim());
   const effectiveBirthTime = hasExactBirthTime ? birthTime : '12:00 PM';
-  const effectiveBirthCity = (birthCity && birthCity.trim()) ? birthCity : 'New Delhi, India';
 
   // 1. Resolve birthplace coordinates and timezone
-  const location = await resolveLocation(effectiveBirthCity);
+  const location = await resolveLocation(birthCity);
 
   // 2. Parse Local DateTime
   const parsed = parseDateTime(dob, effectiveBirthTime);

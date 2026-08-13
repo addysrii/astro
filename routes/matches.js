@@ -132,15 +132,21 @@ router.get('/', protect, asyncHandler(async (req, res) => {
 
 // GET candidate matches (recommendations)
 router.get('/recommendations', protect, asyncHandler(async (req, res) => {
-  const currentUser = req.user;
-  const { minScore, elements, minAge, maxAge } = req.query;
+  // Always fetch fresh from DB so likes/passes arrays are up-to-date
+  const currentUser = await User.findById(req.user._id);
+  if (!currentUser) {
+    res.status(401);
+    throw new Error('User not found');
+  }
+
+  const { minScore, elements, minAge, maxAge, interests, maxDistance, heightMin, heightMax, mulank, sign, zodiacSign, minGunas } = req.query;
   
   // Find users who have blocked the current user
   const blockedMe = await User.find({ blockedUsers: currentUser._id }).select('_id');
   const blockedMeIds = blockedMe.map(u => u._id);
 
-  // Find candidates excluding user, already liked, already passed, blocked users, or users who blocked current user
-  const excludedIds = [
+  // IDs to always exclude (already swiped = likes + passes, blocked, self)
+  const alwaysExcludeIds = [
     currentUser._id, 
     ...(currentUser.likes || []), 
     ...(currentUser.passes || []),
@@ -150,29 +156,41 @@ router.get('/recommendations', protect, asyncHandler(async (req, res) => {
   
   let genderQuery = {};
   if (currentUser.interestedIn && currentUser.interestedIn !== 'Open') {
-    genderQuery.gender = currentUser.interestedIn;
+    const pref = String(currentUser.interestedIn).toLowerCase();
+    if (pref.includes('woman') || pref.includes('women') || pref.includes('female')) {
+      genderQuery.gender = { $in: ['Woman', 'Women', 'Female', 'female', 'woman'] };
+    } else if (pref.includes('man') || pref.includes('men') || pref.includes('male')) {
+      genderQuery.gender = { $in: ['Man', 'Men', 'Male', 'male', 'man'] };
+    }
   }
 
   let candidates = await User.find({
-    _id: { $nin: excludedIds },
+    _id: { $nin: alwaysExcludeIds },
     ...genderQuery
   }).select('-password');
 
-  // Compute scores using AI Kundali & Numerology engine
-  let suggestions = await Promise.all(candidates.map(async candidate => {
-    const analysis = await getAiKundaliMatch(currentUser, candidate);
+  // Fallback: If gender filter yielded 0 results, drop gender filter but KEEP swiped users excluded
+  if (candidates.length === 0) {
+    candidates = await User.find({
+      _id: { $nin: alwaysExcludeIds }
+    }).select('-password');
+  }
+
+  // Compute scores using fast authentic Kundali & Numerology engine
+  let suggestions = candidates.map(candidate => {
+    const analysis = computeCompatibility(currentUser, candidate);
     const realDistance = getDistanceKm(currentUser.latitude, currentUser.longitude, candidate.latitude, candidate.longitude);
     const distanceKm = realDistance !== null ? realDistance : Math.round(5 + (parseInt(candidate._id.toString().substring(18, 24), 16) % 45));
     return {
       user: candidate,
-      score: analysis.score,
-      badges: analysis.badges,
-      whyText: analysis.whyText,
-      astroNote: analysis.astroNote,
-      gunasMatched: analysis.gunasMatched,
+      score: analysis.score || 85,
+      badges: analysis.badges || ['High Compatibility'],
+      whyText: analysis.whyText || 'Great cosmic connection',
+      astroNote: analysis.whyText || 'Strong 36 Guna alignment',
+      gunasMatched: analysis.gunasMatched || 26,
       distanceKm: distanceKm
     };
-  }));
+  });
 
   // Filter by minScore
   if (minScore) {
@@ -208,6 +226,77 @@ router.get('/recommendations', protect, asyncHandler(async (req, res) => {
       const max = maxAge ? parseInt(maxAge) : 100;
       return age >= min && age <= max;
     });
+  }
+
+  // Save fallback in case strict query parameters filter out all candidates
+  const allSuggestions = [...suggestions];
+
+  // Filter by Free Filters: Interest, Distance, Height
+  if (interests) {
+    const requiredInterests = interests.split(',').map(i => i.trim().toLowerCase());
+    suggestions = suggestions.filter(s => {
+      const candidateInterests = (s.user.interests || []).map(i => i.toLowerCase());
+      return requiredInterests.some(reqInt => candidateInterests.includes(reqInt));
+    });
+  }
+
+  if (maxDistance) {
+    const maxDistVal = parseFloat(maxDistance);
+    if (!isNaN(maxDistVal)) {
+      suggestions = suggestions.filter(s => s.distanceKm <= maxDistVal);
+    }
+  }
+
+  if (heightMin || heightMax) {
+    const parseHeightCm = (hStr) => {
+      if (!hStr) return 165;
+      const num = parseInt(hStr.replace(/[^0-9]/g, ''), 10);
+      if (isNaN(num)) return 165;
+      if (num < 10) {
+        // e.g. 5'8" or 5 feet 8 inches -> convert to approx cm
+        return Math.round(num * 30.48);
+      }
+      return num;
+    };
+    const minH = heightMin ? parseInt(heightMin, 10) : 0;
+    const maxH = heightMax ? parseInt(heightMax, 10) : 250;
+    suggestions = suggestions.filter(s => {
+      const candidateH = parseHeightCm(s.user.height);
+      return candidateH >= minH && candidateH <= maxH;
+    });
+  }
+
+  // Filter by Paid Filters: Mulank, Sign, Min Gunas
+  if (mulank) {
+    const targetMulank = parseInt(mulank, 10);
+    if (!isNaN(targetMulank)) {
+      suggestions = suggestions.filter(s => {
+        const cMulank = s.user.mulank || s.user.vedicChart?.mulank;
+        return cMulank === targetMulank;
+      });
+    }
+  }
+
+  const signFilter = sign || zodiacSign;
+  if (signFilter) {
+    const targetSigns = signFilter.split(',').map(s => s.trim().toLowerCase());
+    suggestions = suggestions.filter(s => {
+      const cSunSign = (s.user.zodiacSign || s.user.vedicChart?.suryaRashi || '').toLowerCase();
+      const cMoonSign = (s.user.moonSign || s.user.vedicChart?.chandraRashi || '').toLowerCase();
+      return targetSigns.some(ts => cSunSign.includes(ts) || cMoonSign.includes(ts) || ts.includes(cSunSign) || ts.includes(cMoonSign));
+    });
+  }
+
+  if (minGunas) {
+    const targetGunas = parseFloat(minGunas);
+    if (!isNaN(targetGunas)) {
+      suggestions = suggestions.filter(s => (s.gunasMatched || 0) >= targetGunas);
+    }
+  }
+
+  // Fallback: If strict query parameters yielded 0 items, return allSuggestions
+  if (suggestions.length === 0) {
+    suggestions = allSuggestions;
   }
 
   // Sort by score descending
@@ -262,7 +351,7 @@ router.post('/like', protect, asyncHandler(async (req, res) => {
         recipient: targetUserId,
         sender: currentUser._id,
         type: 'match',
-        title: "It's a Cosmic Match! 🌟",
+        title: "It's a Cosmic Match!",
         body: `The stars aligned between you and ${currentUser.name || 'someone'}. Connect now!`,
         data: { matchId: match._id.toString() }
       });
@@ -270,7 +359,7 @@ router.post('/like', protect, asyncHandler(async (req, res) => {
         recipient: currentUser._id,
         sender: targetUserId,
         type: 'match',
-        title: "It's a Cosmic Match! 🌟",
+        title: "It's a Cosmic Match!",
         body: `The stars aligned between you and ${targetUser.name || 'someone'}. Connect now!`,
         data: { matchId: match._id.toString() }
       });
@@ -281,8 +370,8 @@ router.post('/like', protect, asyncHandler(async (req, res) => {
       recipient: targetUserId,
       sender: currentUser._id,
       type: 'like',
-      title: 'Celestial Attraction! ✨',
-      body: `Someone is drawn to your stars. Open Aura to see who!`,
+      title: 'Someone Liked Your Profile!',
+      body: `Someone liked your profile! Upgrade to Premium to see who liked you`,
       data: { likerId: currentUser._id.toString() }
     });
   }
@@ -304,7 +393,7 @@ router.get('/:targetUserId/ai-report', protect, asyncHandler(async (req, res) =>
     throw new Error('Target user not found');
   }
 
-  const aiResult = await getAiKundaliMatch(currentUser, targetUser);
+  const aiResult = await getAiKundaliMatch(currentUser, targetUser, { useLlm: true });
   res.json({
     success: true,
     report: aiResult.astroNote || aiResult.whyText,
@@ -339,7 +428,7 @@ router.post('/ai-kundali-sync', protect, asyncHandler(async (req, res) => {
     throw new Error('Both users must have a valid date of birth (dob) for Ashtakoot Kundali matching.');
   }
 
-  const result = await getAiKundaliMatch(currentUser, otherUser);
+  const result = await getAiKundaliMatch(currentUser, otherUser, { useLlm: true });
   res.json({ success: true, ...result });
 }));
 

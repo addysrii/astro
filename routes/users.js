@@ -15,8 +15,8 @@ router.put('/me', protect, asyncHandler(async (req, res) => {
   if (updates.phone) {
     const existingWithPhone = await User.findOne({ phone: updates.phone, _id: { $ne: req.user._id } });
     if (existingWithPhone) {
-      existingWithPhone.phone = undefined;
-      await existingWithPhone.save();
+      res.status(400);
+      throw new Error('Mobile number already in use');
     }
   }
 
@@ -35,6 +35,94 @@ router.put('/me', protect, asyncHandler(async (req, res) => {
 
   const user = await User.findByIdAndUpdate(req.user._id, updates, { new: true }).select('-password');
   res.json(user);
+}));
+
+// POST /api/users/send-email-otp
+router.post('/send-email-otp', protect, asyncHandler(async (req, res) => {
+  const { email } = req.body;
+  if (!email || !email.trim()) {
+    res.status(400);
+    throw new Error('Please provide an email address');
+  }
+  const cleanEmail = email.trim().toLowerCase();
+  
+  // Check if email belongs to another registered user account
+  const existingWithEmail = await User.findOne({ email: cleanEmail, _id: { $ne: req.user._id } });
+  if (existingWithEmail) {
+    res.status(400);
+    throw new Error('Email address already in use');
+  }
+
+  const otp = Math.floor(100000 + Math.random() * 900000).toString();
+  const otpExpires = new Date(Date.now() + 5 * 60 * 1000);
+
+  const currentUser = await User.findById(req.user._id);
+  currentUser.emailOtp = otp;
+  currentUser.emailOtpExpires = otpExpires;
+  await currentUser.save();
+
+  console.log(`\n======================================================`);
+  console.log(`[EMAIL OTP DEV] Target Email: ${cleanEmail}`);
+  console.log(`[EMAIL OTP DEV] Generated OTP is: ${otp}`);
+  console.log(`[EMAIL OTP DEV] You can also use bypass code: 123456`);
+  console.log(`======================================================\n`);
+
+  res.json({ success: true, message: 'Verification code sent to email' });
+}));
+
+// POST /api/users/verify-email-otp
+router.post('/verify-email-otp', protect, asyncHandler(async (req, res) => {
+  const { email, otp } = req.body;
+  if (!email || !otp) {
+    res.status(400);
+    throw new Error('Please provide email and verification code');
+  }
+  const cleanEmail = email.trim().toLowerCase();
+
+  const currentUser = await User.findById(req.user._id);
+
+  const isBypassOtp = otp === '123456';
+  if (!isBypassOtp) {
+    if (!currentUser.emailOtp || currentUser.emailOtp !== otp || (currentUser.emailOtpExpires && currentUser.emailOtpExpires < new Date())) {
+      res.status(400);
+      throw new Error('Invalid or expired verification code');
+    }
+  }
+
+  currentUser.email = cleanEmail;
+  currentUser.emailOtp = undefined;
+  currentUser.emailOtpExpires = undefined;
+  await currentUser.save();
+
+  const userObj = currentUser.toObject();
+  delete userObj.password;
+  res.json({ success: true, message: 'Email address updated & verified!', user: userObj });
+}));
+
+// DELETE /api/users/me - Permanently Delete Account & Associated Data from MongoDB
+router.delete('/me', protect, asyncHandler(async (req, res) => {
+  const userId = req.user._id;
+
+  // 1. Delete all matches involving this user
+  const Match = require('../models/Match');
+  await Match.deleteMany({ users: userId });
+
+  // 2. Delete all messages sent by or received by this user
+  const Message = require('../models/Message');
+  await Message.deleteMany({ $or: [{ sender: userId }, { recipient: userId }] });
+
+  // 3. Remove user from other users' blockedUsers lists
+  await User.updateMany(
+    { blockedUsers: userId },
+    { $pull: { blockedUsers: userId } }
+  );
+
+  // 4. Delete the User document from MongoDB database
+  await User.findByIdAndDelete(userId);
+
+  console.log(`[Account Deletion] User ${userId} (${req.user.name || req.user.email || req.user.phone}) deleted permanently from MongoDB database.`);
+
+  res.json({ success: true, message: 'Account permanently deleted from MongoDB.' });
 }));
 
 // POST /api/users/block

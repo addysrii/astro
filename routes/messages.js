@@ -37,7 +37,7 @@ router.post('/', protect, asyncHandler(async (req, res) => {
     recipient: to,
     sender: req.user._id,
     type: 'message',
-    title: `${currentUser.name || 'New Message'} 💬`,
+    title: currentUser.name || 'New Message',
     body: text.length > 65 ? `${text.substring(0, 65)}...` : text,
     data: { senderId: req.user._id.toString() }
   });

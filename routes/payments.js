@@ -156,7 +156,7 @@ router.post('/razorpay/verify-payment', optionalAuth, asyncHandler(async (req, r
       await createNotification({
         recipient: req.user._id,
         type: 'SYSTEM',
-        title: 'Premium Unlocked ✦',
+        title: 'Premium Unlocked',
         body: `Welcome to Astro Premium! Your ${planSelected} subscription is active with unlimited likes & cosmic charts.`,
         data: { screen: 'Paywall', screenState: 'UNLOCKED' }
       });

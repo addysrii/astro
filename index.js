@@ -10,8 +10,8 @@ const connectDB = require('./config/db');
 const app = express();
 app.use(morgan('dev'));
 app.use(cors());
-app.use(express.json({ limit: '10mb' }));
-app.use(express.urlencoded({ limit: '10mb', extended: true }));
+app.use(express.json({ limit: '50mb' }));
+app.use(express.urlencoded({ limit: '50mb', extended: true }));
 console.log("yes")
 // Connect to MongoDB
 connectDB();
@@ -61,6 +61,15 @@ app.use('/api/matches', require('./routes/matches'));
 app.use('/api/messages', require('./routes/messages'));
 app.use('/api/notifications', require('./routes/notifications'));
 app.use('/api/payments', require('./routes/payments'));
+app.use('/api/upload', require('./routes/upload'));
+
+// Error handling middleware
+app.use((err, req, res, next) => {
+  const statusCode = (res.statusCode && res.statusCode !== 200) ? res.statusCode : 400;
+  res.status(statusCode).json({
+    message: err.message || 'An error occurred',
+  });
+});
 
 const PORT = process.env.PORT || 4000;
 server.listen(PORT, () => console.log(`Server listening on port ${PORT}`));

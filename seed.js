@@ -15,20 +15,24 @@ const SEED_USERS = [
     location: 'Mumbai, Maharashtra',
     bio: 'Digital artist & ambient music collector. Looking for deep conversations under starry skies. 🌌',
     photos: [
-      'https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=800'
+      'https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=800',
+      'https://images.unsplash.com/photo-1517841905240-472988babdf9?w=800'
     ],
     relationshipIntent: 'Long-term relationship',
-    interests: ['Pisces Moon', 'Virgo Rising', 'Music', 'Chai'],
-    zodiacSign: 'Cancer',
-    moonSign: 'Pisces',
-    education: 'St. Xavier\'s College, Mumbai',
+    interests: ['Astrology', 'Music', 'Coffee', 'Art'],
+    zodiacSign: 'Pisces',
+    moonSign: 'Cancer',
+    mulank: 5,
+    bhagyank: 8,
+    height: "5'5\"",
+    education: "St. Xavier's College, Mumbai",
     profession: 'Digital Artist & Designer',
     religion: 'Spiritual',
     smoke: 'Never',
     drink: 'Occasionally',
     prompts: [
       { question: 'The hallmark of a good relationship is...', answer: 'being able to sit in silence at a chai tapri and still feel like the conversation is going great' },
-      { question: 'Astrology prompt · My sign explains...', answer: 'why I reread my texts four times before sending. Classic Virgo rising.' }
+      { question: 'My sign explains...', answer: 'why I reread my texts four times before sending.' }
     ]
   },
   {
@@ -41,11 +45,15 @@ const SEED_USERS = [
     location: 'Mumbai, Maharashtra',
     bio: 'Ambient music lover & vinyl collector. Always hunting for quiet coffee spots. ☕',
     photos: [
-      'https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=800'
+      'https://images.unsplash.com/photo-1524504388940-b1c1722653e1?w=800'
     ],
     relationshipIntent: 'Long-term relationship',
-    interests: ['Creativity', 'Astrology', 'Vinyl', 'Night Walks'],
+    interests: ['Music', 'Coffee', 'Astrology', 'Photography'],
     zodiacSign: 'Taurus',
+    moonSign: 'Virgo',
+    mulank: 2,
+    bhagyank: 5,
+    height: "5'4\"",
     profession: 'UI/UX Designer',
     smoke: 'Never',
     drink: 'Occasionally'
@@ -57,14 +65,18 @@ const SEED_USERS = [
     dob: new Date('1999-08-12'),
     gender: 'Woman',
     interestedIn: 'Men',
-    location: 'Mumbai, Maharashtra',
+    location: 'Delhi, NCR',
     bio: 'Plant mom, yoga teacher & tech founder. Seeking someone to share quiet mornings & big adventures 🌿',
     photos: [
       'https://images.unsplash.com/photo-1517841905240-472988babdf9?w=800'
     ],
     relationshipIntent: 'Long-term relationship',
-    interests: ['Yoga', 'Meditation', 'Startups', 'Nature'],
+    interests: ['Yoga', 'Fitness', 'Tech', 'Travel'],
     zodiacSign: 'Leo',
+    moonSign: 'Aries',
+    mulank: 3,
+    bhagyank: 3,
+    height: "5'7\"",
     profession: 'Yoga Instructor',
     smoke: 'Never',
     drink: 'No'
@@ -79,14 +91,87 @@ const SEED_USERS = [
     location: 'Mumbai, Maharashtra',
     bio: 'Poet, tea connoisseur & stargazing dreamer. Tell me your favorite indie song. ☕📖',
     photos: [
-      'https://images.unsplash.com/photo-1524504388940-b1c1722653e1?w=800'
+      'https://images.unsplash.com/photo-1494790108377-be9c29b29330?w=800'
     ],
     relationshipIntent: 'Long-term relationship',
-    interests: ['Poetry', 'Stargazing', 'Indie Pop', 'Matcha'],
+    interests: ['Reading', 'Astrology', 'Music', 'Pets'],
     zodiacSign: 'Scorpio',
+    moonSign: 'Pisces',
+    mulank: 4,
+    bhagyank: 9,
+    height: "5'6\"",
     profession: 'Content Writer',
     smoke: 'Never',
     drink: 'Occasionally'
+  },
+  {
+    name: 'Riya',
+    email: 'riya@aura.app',
+    phone: '+919810245678',
+    dob: new Date('1997-12-28'),
+    gender: 'Woman',
+    interestedIn: 'Men',
+    location: 'Bangalore, Karnataka',
+    bio: 'Architect by day, salsa dancer by night. Passionate about urban aesthetics and filter coffee ☕💃',
+    photos: [
+      'https://images.unsplash.com/photo-1529626455594-4ff0802cfb7e?w=800'
+    ],
+    relationshipIntent: 'Long-term relationship',
+    interests: ['Art', 'Coffee', 'Fitness', 'Travel'],
+    zodiacSign: 'Capricorn',
+    moonSign: 'Taurus',
+    mulank: 1,
+    bhagyank: 4,
+    height: "5'8\"",
+    profession: 'Architect',
+    smoke: 'Never',
+    drink: 'Occasionally'
+  },
+  {
+    name: 'Meera',
+    email: 'meera@aura.app',
+    phone: '+919810245679',
+    dob: new Date('1996-04-18'),
+    gender: 'Woman',
+    interestedIn: 'Men',
+    location: 'Pune, Maharashtra',
+    bio: 'Food enthusiast, book collector and nature camper. Let us exchange book recommendations! 📚🏕️',
+    photos: [
+      'https://images.unsplash.com/photo-1488426862026-3ee34a7d66df?w=800'
+    ],
+    relationshipIntent: 'Long-term relationship',
+    interests: ['Reading', 'Cooking', 'Travel', 'Pets'],
+    zodiacSign: 'Aries',
+    moonSign: 'Sagittarius',
+    mulank: 9,
+    bhagyank: 2,
+    height: "5'3\"",
+    profession: 'Product Manager',
+    smoke: 'Never',
+    drink: 'No'
+  },
+  {
+    name: 'Tara',
+    email: 'tara@aura.app',
+    phone: '+919810245680',
+    dob: new Date('1999-06-25'),
+    gender: 'Woman',
+    interestedIn: 'Men',
+    location: 'Goa',
+    bio: 'Ocean lover, certified scuba diver, and sunset photographer 🌊📸',
+    photos: [
+      'https://images.unsplash.com/photo-1544005313-94ddf0286df2?w=800'
+    ],
+    relationshipIntent: 'Casual & Open',
+    interests: ['Photography', 'Travel', 'Fitness', 'Music'],
+    zodiacSign: 'Cancer',
+    moonSign: 'Scorpio',
+    mulank: 7,
+    bhagyank: 6,
+    height: "5'5\"",
+    profession: 'Photographer',
+    smoke: 'Occasionally',
+    drink: 'Yes'
   },
   {
     name: 'Marcus',
@@ -101,8 +186,12 @@ const SEED_USERS = [
       'https://images.unsplash.com/photo-1507003211169-0a1dd7228f2d?w=800'
     ],
     relationshipIntent: 'Long-term relationship',
-    interests: ['Bouldering', 'Coffee', 'Indie Rock', 'Photography'],
+    interests: ['Coffee', 'Fitness', 'Music', 'Photography'],
     zodiacSign: 'Aquarius',
+    moonSign: 'Gemini',
+    mulank: 9,
+    bhagyank: 3,
+    height: "6'1\"",
     profession: 'Coffee Roaster',
     smoke: 'Never',
     drink: 'Yes'
@@ -117,11 +206,15 @@ const SEED_USERS = [
     location: 'Bangalore, Karnataka',
     bio: 'Quiz enthusiast, techie & filter coffee lover. ☕',
     photos: [
-      'https://images.unsplash.com/photo-1507003211169-0a1dd7228f2d?w=800'
+      'https://images.unsplash.com/photo-1500648767791-00dcc994a43e?w=800'
     ],
     relationshipIntent: 'Long-term relationship',
-    interests: ['Quizzing', 'Filter Coffee', 'Tech'],
+    interests: ['Tech', 'Coffee', 'Reading', 'Astrology'],
     zodiacSign: 'Libra',
+    moonSign: 'Aquarius',
+    mulank: 7,
+    bhagyank: 6,
+    height: "5'11\"",
     profession: 'Software Engineer',
     smoke: 'Never',
     drink: 'Occasionally'
@@ -136,11 +229,15 @@ const SEED_USERS = [
     location: 'Mumbai, Maharashtra',
     bio: 'Foodie, Maggi defender & book lover. 📚',
     photos: [
-      'https://images.unsplash.com/photo-1517841905240-472988babdf9?w=800'
+      'https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=800'
     ],
     relationshipIntent: 'Long-term relationship',
-    interests: ['Reading', 'Food', 'Travel'],
+    interests: ['Reading', 'Cooking', 'Travel'],
     zodiacSign: 'Capricorn',
+    moonSign: 'Taurus',
+    mulank: 6,
+    bhagyank: 1,
+    height: "5'4\"",
     profession: 'Architect',
     smoke: 'Never',
     drink: 'No'

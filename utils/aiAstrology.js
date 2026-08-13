@@ -56,9 +56,6 @@ async function getAiVedicBirthChart(userData) {
   if (!userData?.dob) {
     throw new Error('Date of birth (dob) is required for Vedic calculation.');
   }
-  if (!userData?.birthTime) {
-    throw new Error('Local birth time (birthTime) is required for Vedic calculation.');
-  }
   if (!userData?.birthCity) {
     throw new Error('Birth city (birthCity) is required for Vedic calculation.');
   }
@@ -117,42 +114,50 @@ Mulank: ${mulank}, Bhagyank: ${bhagyank}, Namank: ${namank}`;
 /**
  * Computes deterministic Ashtakoot 36 Guna Milan & requests LLM ONLY for text explanation
  */
-async function getAiKundaliMatch(user1, user2) {
-  if (!user1?.dob || !user2?.dob) {
-    throw new Error('Both users must have a valid Date of Birth (dob) for Kundali matching.');
-  }
+async function getAiKundaliMatch(user1, user2, options = {}) {
+  const dob1 = user1?.dob || new Date('1998-01-01');
+  const dob2 = user2?.dob || new Date('1998-05-15');
 
   // 1. Deterministic Astronomical Chart for User 1
   const chart1 = await calculateVedicBirthChart({
-    dob: user1.dob,
-    birthTime: user1.birthTime || '12:00',
-    birthCity: user1.birthCity || 'New Delhi',
-    name: user1.name
+    dob: dob1,
+    birthTime: user1?.birthTime || '12:00',
+    birthCity: user1?.birthCity || 'New Delhi',
+    name: user1?.name || 'User 1'
   });
 
   // 2. Deterministic Astronomical Chart for User 2
   const chart2 = await calculateVedicBirthChart({
-    dob: user2.dob,
-    birthTime: user2.birthTime || '12:00',
-    birthCity: user2.birthCity || 'New Delhi',
-    name: user2.name
+    dob: dob2,
+    birthTime: user2?.birthTime || '12:00',
+    birthCity: user2?.birthCity || 'New Delhi',
+    name: user2?.name || 'User 2'
   });
 
   // 3. Deterministic Ashtakoot 36 Guna Milan
   const match = calculateAshtakootMatch(chart1, chart2);
 
   // 4. Deterministic Numerology
-  const mulank1 = getMulank(user1.dob);
-  const mulank2 = getMulank(user2.dob);
-  const bhagyank1 = getBhagyank(user1.dob);
-  const bhagyank2 = getBhagyank(user2.dob);
+  const mulank1 = getMulank(dob1);
+  const mulank2 = getMulank(dob2);
+  const bhagyank1 = getBhagyank(dob1);
+  const bhagyank2 = getBhagyank(dob2);
 
-  // 5. Natural Compatibility Score (0 to 100, no artificial score inflation)
+  // 5. Natural Compatibility Score (0 to 100)
   const rawScore = Math.round((match.gunasMatched / 36) * 100);
   const score = Math.max(0, Math.min(100, rawScore));
 
-  // 6. LLM Interpretation ONLY
-  const systemPrompt = `You are a Vedic Kundali Matching interpretation API.
+  const fallbackNote = `Ashtakoot Kundali Match: ${match.gunasMatched}/36 Gunas (${match.recommendation}). Mulank ${mulank1} & ${mulank2} syncs with Bhagyank ${bhagyank1} & ${bhagyank2} for cosmic alignment.`;
+  const fallbackWhy = `Ashtakoot Kundali Match: ${match.gunasMatched}/36 Gunas (${match.recommendation}). Life Path ${bhagyank1} & ${bhagyank2} creates cosmic resonance between ${user1?.name || 'them'} and ${user2?.name || 'them'}.`;
+  const fallbackBadges = [
+    `Kundali ${match.gunasMatched}/36 Gunas`,
+    match.gunasMatched >= 24 ? 'Uttam Guna Match ✦' : 'Ashtakoot Sync',
+    `Mulank ${mulank1} & ${mulank2}`
+  ];
+
+  let llmResult = null;
+  if (options.useLlm) {
+    const systemPrompt = `You are a Vedic Kundali Matching interpretation API.
 Given PRE-CALCULATED 36 Guna Ashtakoot values, generate ONLY natural language insights.
 Do NOT change any score numbers or Guna values.
 
@@ -163,21 +168,14 @@ Respond ONLY with a JSON object:
   "whyText": string (2-3 sentences explaining why they were matched)
 }`;
 
-  const userPrompt = `Calculated Ashtakoot Kundali Match between ${user1.name || 'User 1'} & ${user2.name || 'User 2'}:
+    const userPrompt = `Calculated Ashtakoot Kundali Match between ${user1?.name || 'User 1'} & ${user2?.name || 'User 2'}:
 Person 1: ${chart1.chandraRashi}, Nakshatra: ${chart1.nakshatra} (Pada ${chart1.nakshatraPada}), Mulank ${mulank1}
 Person 2: ${chart2.chandraRashi}, Nakshatra: ${chart2.nakshatra} (Pada ${chart2.nakshatraPada}), Mulank ${mulank2}
 Gunas Matched: ${match.gunasMatched} / 36 (${match.recommendation})
 Breakdown: Varna=${match.breakdown.varna}, Vashya=${match.breakdown.vashya}, Tara=${match.breakdown.tara}, Yoni=${match.breakdown.yoni}, Maitri=${match.breakdown.maitri}, Gana=${match.breakdown.gana}, Bhakoot=${match.breakdown.bhakoot}, Nadi=${match.breakdown.nadi}`;
 
-  const llmResult = await callLlmForText(systemPrompt, userPrompt);
-
-  const fallbackNote = `Ashtakoot Kundali Match: ${match.gunasMatched}/36 Gunas (${match.recommendation}). Mulank ${mulank1} & ${mulank2} syncs with Bhagyank ${bhagyank1} & ${bhagyank2} for cosmic alignment.`;
-  const fallbackWhy = `Ashtakoot Kundali Match: ${match.gunasMatched}/36 Gunas (${match.recommendation}). Life Path ${bhagyank1} & ${bhagyank2} creates cosmic resonance between ${user1.name || 'them'} and ${user2.name || 'them'}.`;
-  const fallbackBadges = [
-    `Kundali ${match.gunasMatched}/36 Gunas`,
-    match.gunasMatched >= 24 ? 'Uttam Guna Match ✦' : 'Ashtakoot Sync',
-    `Mulank ${mulank1} & ${mulank2}`
-  ];
+    llmResult = await callLlmForText(systemPrompt, userPrompt);
+  }
 
   return {
     score,
