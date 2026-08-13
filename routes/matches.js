@@ -166,13 +166,15 @@ router.get('/recommendations', protect, asyncHandler(async (req, res) => {
 
   let candidates = await User.find({
     _id: { $nin: alwaysExcludeIds },
+    isVerified: true,
     ...genderQuery
   }).select('-password');
 
-  // Fallback: If gender filter yielded 0 results, drop gender filter but KEEP swiped users excluded
+  // Fallback: If gender filter yielded 0 results, drop gender filter but KEEP swiped users excluded and verified check
   if (candidates.length === 0) {
     candidates = await User.find({
-      _id: { $nin: alwaysExcludeIds }
+      _id: { $nin: alwaysExcludeIds },
+      isVerified: true
     }).select('-password');
   }
 

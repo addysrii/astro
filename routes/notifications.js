@@ -20,7 +20,7 @@ router.post('/push-token', protect, asyncHandler(async (req, res) => {
 // Get all notifications for user
 router.get('/', protect, asyncHandler(async (req, res) => {
   const notifications = await Notification.find({ recipient: req.user._id })
-    .populate('sender', 'name photos zodiacSign')
+    .populate('sender', 'name photos dob gender zodiacSign location')
     .sort({ createdAt: -1 })
     .limit(50);
   res.json(notifications);
