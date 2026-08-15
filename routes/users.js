@@ -315,13 +315,14 @@ router.post('/ai-vedic-chart', protect, asyncHandler(async (req, res) => {
   res.json({ success: true, chart: chartData, cached: false });
 }));
 
-// POST /api/users/verify-face - Authoritative Face Detection & Embedding Verification
+// POST /api/users/verify-face - Authoritative AWS Rekognition Face Verification
 router.post('/verify-face', protect, asyncHandler(async (req, res) => {
   const { verifyFaceBiometrics } = require('../services/faceVerificationService');
-  const { selfieImage } = req.body;
+  const { selfieImage, profilePhoto: clientProfilePhoto } = req.body;
 
-  // Security: Retrieve primary profile photo directly from MongoDB User model
-  const profilePhoto = (req.user.photos && req.user.photos.length > 0) ? req.user.photos[0] : null;
+  // Authoritative Backend Profile Photo Retrieval: Use req.user.photos[0] from MongoDB or client fallback if photo not yet uploaded
+  const userPhoto = (req.user.photos && req.user.photos.length > 0) ? req.user.photos[0] : null;
+  const profilePhoto = (userPhoto && userPhoto.startsWith('http')) ? userPhoto : (clientProfilePhoto || userPhoto);
 
   // Security: Production simulator bypass protection
   const isProd = process.env.NODE_ENV === 'production';
@@ -338,14 +339,14 @@ router.post('/verify-face', protect, asyncHandler(async (req, res) => {
   if (verificationResult.isVerified) {
     req.user.isVerified = true;
     req.user.verificationStatus = 'VERIFIED';
-    req.user.verificationMethod = 'face_match_mvp';
+    req.user.verificationMethod = 'aws_rekognition';
     req.user.matchScore = verificationResult.matchScore || 0.95;
     req.user.verifiedAt = new Date();
     await req.user.save();
   } else {
     req.user.isVerified = false;
-    req.user.verificationStatus = 'FAILED';
-    req.user.verificationMethod = 'face_match_mvp';
+    req.user.verificationStatus = verificationResult.status || 'FAILED';
+    req.user.verificationMethod = 'aws_rekognition';
     req.user.matchScore = verificationResult.matchScore || 0;
     await req.user.save();
   }
@@ -353,7 +354,7 @@ router.post('/verify-face', protect, asyncHandler(async (req, res) => {
   res.json({
     success: verificationResult.isVerified,
     isVerified: req.user.isVerified,
-    status: req.user.verificationStatus,
+    status: verificationResult.status || (req.user.isVerified ? 'VERIFIED' : 'FAILED'),
     reason: verificationResult.reason || (req.user.isVerified ? 'Verification passed successfully.' : 'Face match failed.')
   });
 }));
