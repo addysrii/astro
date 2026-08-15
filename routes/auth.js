@@ -280,7 +280,7 @@ router.post('/google', asyncHandler(async (req, res) => {
     user = await User.create({
       name: name || 'Google User',
       email: userEmail,
-      photos: photo ? [photo] : [],
+      photos: [],
     });
   }
 

@@ -24,32 +24,47 @@ function getDistanceKm(lat1, lon1, lat2, lon2) {
   return Math.round(R * c);
 }
 
+function resolveUserZodiac(u) {
+  if (u?.vedicChart?.chandraRashi) return u.vedicChart.chandraRashi;
+  if (u?.zodiacSign) return u.zodiacSign;
+  if (u?.dob) {
+    const d = new Date(u.dob);
+    if (!isNaN(d.getTime())) {
+      const m = d.getUTCMonth() + 1;
+      const day = d.getUTCDate();
+      if ((m === 3 && day >= 21) || (m === 4 && day <= 19)) return 'Aries';
+      if ((m === 4 && day >= 20) || (m === 5 && day <= 20)) return 'Taurus';
+      if ((m === 5 && day >= 21) || (m === 6 && day <= 20)) return 'Gemini';
+      if ((m === 6 && day >= 21) || (m === 7 && day <= 22)) return 'Cancer';
+      if ((m === 7 && day >= 23) || (m === 8 && day <= 22)) return 'Leo';
+      if ((m === 8 && day >= 23) || (m === 9 && day <= 22)) return 'Virgo';
+      if ((m === 9 && day >= 23) || (m === 10 && day <= 22)) return 'Libra';
+      if ((m === 10 && day >= 23) || (m === 11 && day <= 21)) return 'Scorpio';
+      if ((m === 11 && day >= 22) || (m === 12 && day <= 21)) return 'Sagittarius';
+      if ((m === 12 && day >= 22) || (m === 1 && day <= 19)) return 'Capricorn';
+      if ((m === 1 && day >= 20) || (m === 2 && day <= 18)) return 'Aquarius';
+      return 'Pisces';
+    }
+  }
+  return 'Leo';
+}
+
 // Helper to compute compatibility score and badges
 function computeCompatibility(user, candidate) {
-  // 1. Vedic Kundali 36 Guna Milan
-  const kundali = calculateKundaliMatch(user.zodiacSign || 'Pisces', candidate.zodiacSign || 'Cancer');
+  const z1 = resolveUserZodiac(user);
+  const z2 = resolveUserZodiac(candidate);
 
-  // 2. Numerology Match (Mulank, Bhagyank, Namank)
+  const kundali = calculateKundaliMatch(z1, z2);
   const numerology = calculateNumerologyMatch(user.dob, candidate.dob, user.name, candidate.name);
+  const astroScore = getZodiacCompatibility(z1, z2);
 
-  // 3. Zodiac Element Alignment (15%)
-  const astroScore = getZodiacCompatibility(user.zodiacSign || 'Pisces', candidate.zodiacSign || 'Cancer');
-
-  // 4. Interests & Preferences
   let interestScore = 60;
-  const sharedInterests = [];
   if (user.interests && candidate.interests && user.interests.length > 0 && candidate.interests.length > 0) {
-    user.interests.forEach(interest => {
-      if (candidate.interests.includes(interest)) {
-        sharedInterests.push(interest);
-      }
-    });
+    const sharedInterests = user.interests.filter(i => candidate.interests.includes(i));
     const totalUnique = new Set([...user.interests, ...candidate.interests]).size;
     interestScore = totalUnique > 0 ? Math.round((sharedInterests.length / totalUnique) * 100) : 60;
   }
 
-  // Real Authentic Composite Score:
-  // Kundali Guna Milan (40%) + Numerology (30%) + Zodiac Element (20%) + Interests (10%)
   const totalScore = Math.min(99, Math.max(62, Math.round(
     (kundali.percentage * 0.40) +
     (numerology.score * 0.30) +
@@ -57,28 +72,21 @@ function computeCompatibility(user, candidate) {
     (interestScore * 0.10)
   )));
 
-  // Generate badges and explainability text
-  const badges = [];
-  const reasons = [];
+  const badges = [
+    `Kundali ${kundali.gunasMatched}/36 Gunas`,
+    kundali.gunasMatched >= 24 ? 'Uttam Guna Match ✦' : 'Ashtakoot Sync',
+    `Mulank ${numerology.mulank1} & ${numerology.mulank2}`
+  ];
 
-  badges.push(`Kundali ${kundali.gunasMatched}/36 Gunas`);
-  if (kundali.gunasMatched >= 24) {
-    badges.push('Uttam Guna Match ✦');
-  }
-  badges.push(`Mulank ${numerology.mulank1} & ${numerology.mulank2}`);
-
-  reasons.push(
-    `Kundali Match: ${kundali.gunasMatched}/36 Gunas (${kundali.recommendation}). ` +
-    `Life Path ${numerology.bhagyank1} & ${numerology.bhagyank2} creates cosmic resonance. ` +
-    `Your ${user.zodiacSign || 'Pisces'} alignment syncs naturally with their ${candidate.zodiacSign || 'Cancer'} energy.`
-  );
+  const astroNote = `Kundali Match: ${kundali.gunasMatched}/36 Gunas (${kundali.recommendation}). Life Path ${numerology.bhagyank1} & ${numerology.bhagyank2} creates cosmic resonance between ${user.name || 'you'} and ${candidate.name || 'them'}.`;
 
   return {
     score: totalScore,
     gunasMatched: kundali.gunasMatched,
     maxGunas: 36,
     badges,
-    whyText: reasons.join(' '),
+    whyText: astroNote,
+    astroNote,
     breakdown: {
       kundaliGunas: kundali.gunasMatched,
       kundaliPercentage: kundali.percentage,
@@ -160,29 +168,70 @@ router.get('/recommendations', protect, asyncHandler(async (req, res) => {
     ...blockedMeIds
   ];
   
-  let genderQuery = {};
-  if (currentUser.interestedIn && currentUser.interestedIn !== 'Open') {
-    const pref = String(currentUser.interestedIn).toLowerCase();
-    if (pref.includes('woman') || pref.includes('women') || pref.includes('female')) {
-      genderQuery.gender = { $in: ['Woman', 'Women', 'Female', 'female', 'woman'] };
-    } else if (pref.includes('man') || pref.includes('men') || pref.includes('male')) {
-      genderQuery.gender = { $in: ['Man', 'Men', 'Male', 'male', 'man'] };
+  // 1. Identify current user's gender & sexual orientation
+  const userGender = (currentUser.gender || '').toLowerCase();
+  const userOrientations = (Array.isArray(currentUser.sexualOrientation) ? currentUser.sexualOrientation : [currentUser.sexualOrientation || 'Straight']).map(o => String(o).toLowerCase());
+  const userInterestedIn = (currentUser.interestedIn || '').toLowerCase();
+
+  let targetGenders = [];
+  if (userInterestedIn.includes('woman') || userInterestedIn.includes('female') || userInterestedIn === 'women') {
+    targetGenders = ['Woman', 'Women', 'Female', 'female', 'woman', 'Trans Woman'];
+  } else if (userInterestedIn.includes('man') || userInterestedIn.includes('male') || userInterestedIn === 'men') {
+    targetGenders = ['Man', 'Men', 'Male', 'male', 'man', 'Trans Man'];
+  } else if (userGender.includes('man') || userGender.includes('male')) {
+    if (userOrientations.some(o => o.includes('gay'))) {
+      targetGenders = ['Man', 'Men', 'Male', 'male', 'man', 'Trans Man'];
+    } else if (userOrientations.some(o => o.includes('bisexual') || o.includes('pansexual'))) {
+      targetGenders = ['Woman', 'Women', 'Female', 'female', 'woman', 'Man', 'Men', 'Male', 'male', 'man', 'Non-binary'];
+    } else {
+      targetGenders = ['Woman', 'Women', 'Female', 'female', 'woman', 'Trans Woman'];
+    }
+  } else if (userGender.includes('woman') || userGender.includes('female')) {
+    if (userOrientations.some(o => o.includes('lesbian'))) {
+      targetGenders = ['Woman', 'Women', 'Female', 'female', 'woman', 'Trans Woman'];
+    } else if (userOrientations.some(o => o.includes('bisexual') || o.includes('pansexual'))) {
+      targetGenders = ['Woman', 'Women', 'Female', 'female', 'woman', 'Man', 'Men', 'Male', 'male', 'man', 'Non-binary'];
+    } else {
+      targetGenders = ['Man', 'Men', 'Male', 'male', 'man', 'Trans Man'];
     }
   }
 
-  let candidates = await User.find({
-    _id: { $nin: alwaysExcludeIds },
-    isVerified: true,
-    ...genderQuery
-  }).select('-password');
-
-  // Fallback: If gender filter yielded 0 results, drop gender filter but KEEP swiped users excluded and verified check
-  if (candidates.length === 0) {
-    candidates = await User.find({
-      _id: { $nin: alwaysExcludeIds },
-      isVerified: true
-    }).select('-password');
+  let query = {
+    _id: { $nin: alwaysExcludeIds }
+  };
+  if (targetGenders.length > 0) {
+    query.gender = { $in: targetGenders };
   }
+
+  let candidates = await User.find(query).select('-password');
+
+  // Filter candidates for MUTUAL SEXUAL ORIENTATION ALIGNMENT:
+  candidates = candidates.filter(candidate => {
+    const candidateGender = (candidate.gender || '').toLowerCase();
+    const candidateOrientations = (Array.isArray(candidate.sexualOrientation) ? candidate.sexualOrientation : [candidate.sexualOrientation || 'Straight']).map(o => String(o).toLowerCase());
+    const candidateInterestedIn = (candidate.interestedIn || '').toLowerCase();
+
+    if (userGender.includes('man') || userGender.includes('male')) {
+      if (candidateGender.includes('woman') || candidateGender.includes('female')) {
+        if (candidateOrientations.some(o => o.includes('lesbian'))) return false;
+        if (candidateInterestedIn.includes('woman') && !candidateInterestedIn.includes('men') && !candidateInterestedIn.includes('male') && !candidateInterestedIn.includes('everyone') && !candidateInterestedIn.includes('open')) return false;
+      } else if (candidateGender.includes('man') || candidateGender.includes('male')) {
+        const isGayOrBi = candidateOrientations.some(o => o.includes('gay') || o.includes('bisexual') || o.includes('pansexual'));
+        const acceptsMen = candidateInterestedIn.includes('men') || candidateInterestedIn.includes('male') || candidateInterestedIn.includes('everyone') || candidateInterestedIn.includes('open');
+        if (!isGayOrBi && !acceptsMen) return false;
+      }
+    } else if (userGender.includes('woman') || userGender.includes('female')) {
+      if (candidateGender.includes('man') || candidateGender.includes('male')) {
+        if (candidateOrientations.some(o => o.includes('gay'))) return false;
+        if (candidateInterestedIn.includes('men') && !candidateInterestedIn.includes('women') && !candidateInterestedIn.includes('female') && !candidateInterestedIn.includes('everyone') && !candidateInterestedIn.includes('open')) return false;
+      } else if (candidateGender.includes('woman') || candidateGender.includes('female')) {
+        const isLesbianOrBi = candidateOrientations.some(o => o.includes('lesbian') || o.includes('bisexual') || o.includes('pansexual'));
+        const acceptsWomen = candidateInterestedIn.includes('women') || candidateInterestedIn.includes('female') || candidateInterestedIn.includes('everyone') || candidateInterestedIn.includes('open');
+        if (!isLesbianOrBi && !acceptsWomen) return false;
+      }
+    }
+    return true;
+  });
 
   // Compute scores using fast authentic Kundali & Numerology engine
   let suggestions = candidates.map(candidate => {
@@ -236,8 +285,7 @@ router.get('/recommendations', protect, asyncHandler(async (req, res) => {
     });
   }
 
-  // Save fallback in case strict query parameters filter out all candidates
-  const allSuggestions = [...suggestions];
+  const hasUserAppliedFilters = Boolean(interests || maxDistance || heightMin || heightMax || mulank || sign || zodiacSign || minGunas);
 
   // Filter by Free Filters: Interest, Distance, Height
   if (interests) {
@@ -250,7 +298,7 @@ router.get('/recommendations', protect, asyncHandler(async (req, res) => {
 
   if (maxDistance) {
     const maxDistVal = parseFloat(maxDistance);
-    if (!isNaN(maxDistVal)) {
+    if (!isNaN(maxDistVal) && maxDistVal < 100) {
       suggestions = suggestions.filter(s => s.distanceKm <= maxDistVal);
     }
   }
@@ -261,7 +309,6 @@ router.get('/recommendations', protect, asyncHandler(async (req, res) => {
       const num = parseInt(hStr.replace(/[^0-9]/g, ''), 10);
       if (isNaN(num)) return 165;
       if (num < 10) {
-        // e.g. 5'8" or 5 feet 8 inches -> convert to approx cm
         return Math.round(num * 30.48);
       }
       return num;
@@ -302,11 +349,6 @@ router.get('/recommendations', protect, asyncHandler(async (req, res) => {
     }
   }
 
-  // Fallback: If strict query parameters yielded 0 items, return allSuggestions
-  if (suggestions.length === 0) {
-    suggestions = allSuggestions;
-  }
-
   // Sort by score descending
   suggestions.sort((a, b) => b.score - a.score);
   
@@ -321,6 +363,7 @@ router.post('/like', protect, asyncHandler(async (req, res) => {
     throw new Error('Target user ID is required');
   }
 
+  const { getUserTierPermissions } = require('../utils/tierLimits');
   const currentUser = await User.findById(req.user._id);
   const targetUser = await User.findById(targetUserId);
 
@@ -329,12 +372,37 @@ router.post('/like', protect, asyncHandler(async (req, res) => {
     throw new Error('Target user not found');
   }
 
+  const permissions = getUserTierPermissions(currentUser);
+
+  // Check 24-hour daily swipe limit for Free plan
+  const now = new Date();
+  const lastReset = currentUser.lastLikeResetDate ? new Date(currentUser.lastLikeResetDate) : new Date(0);
+  const isDifferentDay = (now - lastReset) > (24 * 60 * 60 * 1000);
+
+  if (isDifferentDay) {
+    currentUser.dailyLikesCount = 0;
+    currentUser.lastLikeResetDate = now;
+  }
+
+  if (currentUser.dailyLikesCount >= permissions.dailySwipes) {
+    return res.status(403).json({
+      limitReached: true,
+      message: `You have reached your daily limit of ${permissions.dailySwipes} likes. Upgrade to Premium for Unlimited Swipes!`,
+      tierRequired: 'Premium',
+      dailyLimit: permissions.dailySwipes,
+      usedToday: currentUser.dailyLikesCount
+    });
+  }
+
+  // Increment like counter
+  currentUser.dailyLikesCount = (currentUser.dailyLikesCount || 0) + 1;
+
   // Add to likes if not already liked
   let wasLikedAlready = (currentUser.likes || []).some(id => id.toString() === targetUserId.toString());
   if (!wasLikedAlready) {
     currentUser.likes.push(targetUserId);
-    await currentUser.save();
   }
+  await currentUser.save();
 
   // Check if target user likes current user (mutual match)
   const isMutual = (targetUser.likes || []).some(id => id.toString() === currentUser._id.toString());
@@ -386,10 +454,192 @@ router.post('/like', protect, asyncHandler(async (req, res) => {
     });
   }
 
+  const isAlreadyMatched = isMutual && !isNewMatchCreated;
+
   res.json({
     matched: isMutual,
     isNewMatch: isNewMatchCreated,
-    match: match ? await match.populate('users', 'name photos dob bio zodiacSign location prompts') : null
+    alreadyMatched: isAlreadyMatched,
+    message: isAlreadyMatched ? 'You are already a match!' : (isNewMatchCreated ? "It's a Cosmic Match!" : 'Like sent!'),
+    match: match ? await match.populate('users', 'name photos dob bio zodiacSign location prompts') : null,
+    likesRemaining: permissions.dailySwipes === Infinity ? 'Unlimited' : Math.max(0, permissions.dailySwipes - currentUser.dailyLikesCount)
+  });
+}));
+
+// POST Super Like target user
+router.post('/superlike', protect, asyncHandler(async (req, res) => {
+  const { targetUserId } = req.body;
+  if (!targetUserId) {
+    res.status(400);
+    throw new Error('Target user ID is required');
+  }
+
+  const { getUserTierPermissions } = require('../utils/tierLimits');
+  const currentUser = await User.findById(req.user._id);
+  const targetUser = await User.findById(targetUserId);
+
+  if (!targetUser) {
+    res.status(404);
+    throw new Error('Target user not found');
+  }
+
+  const permissions = getUserTierPermissions(currentUser);
+
+  // Check 7-day weekly superlike limit
+  const now = new Date();
+  const lastReset = currentUser.lastSuperLikeResetDate ? new Date(currentUser.lastSuperLikeResetDate) : new Date(0);
+  const isDifferentWeek = (now - lastReset) > (7 * 24 * 60 * 60 * 1000);
+
+  if (isDifferentWeek) {
+    currentUser.weeklySuperLikesCount = 0;
+    currentUser.lastSuperLikeResetDate = now;
+  }
+
+  if (currentUser.weeklySuperLikesCount >= permissions.superLikesPerWeek) {
+    return res.status(403).json({
+      limitReached: true,
+      message: `You have used your ${permissions.superLikesPerWeek} Super Likes for this week. Upgrade to get more Super Likes!`,
+      tierRequired: permissions.tierName === 'Free' ? 'Premium' : 'Platinum',
+      weeklyLimit: permissions.superLikesPerWeek,
+      usedThisWeek: currentUser.weeklySuperLikesCount
+    });
+  }
+
+  const { comment = '' } = req.body;
+
+  currentUser.weeklySuperLikesCount = (currentUser.weeklySuperLikesCount || 0) + 1;
+  let wasLikedAlready = (currentUser.likes || []).some(id => id.toString() === targetUserId.toString());
+  if (!wasLikedAlready) {
+    currentUser.likes.push(targetUserId);
+  }
+  await currentUser.save();
+
+  // Check if target user already likes current user (mutual match)
+  const isMutual = (targetUser.likes || []).some(id => id.toString() === currentUser._id.toString());
+  let match = null;
+  let isNewMatchCreated = false;
+
+  if (isMutual) {
+    match = await Match.findOne({
+      users: { $all: [currentUser._id, targetUserId] }
+    });
+
+    if (!match) {
+      isNewMatchCreated = true;
+      const analysis = computeCompatibility(currentUser, targetUser);
+      match = await Match.create({
+        users: [currentUser._id, targetUserId],
+        score: analysis.score,
+        latestMessage: comment ? {
+          from: currentUser._id,
+          text: `⭐ Super Like: "${comment}"`,
+          timestamp: new Date(),
+          isRead: false
+        } : undefined
+      });
+
+      // Save initial message to Message collection if comment was provided
+      if (comment) {
+        try {
+          const Message = require('../models/Message');
+          await Message.create({
+            match: match._id,
+            from: currentUser._id,
+            to: targetUserId,
+            text: comment
+          });
+        } catch (mErr) {}
+      }
+
+      await createNotification({
+        recipient: targetUserId,
+        sender: currentUser._id,
+        type: 'match',
+        title: "⭐ It's a Cosmic Super Match!",
+        body: `${currentUser.name || 'Someone'} Super Liked your profile: "${comment || 'Stars aligned!'}"`,
+        data: { matchId: match._id.toString() }
+      });
+      await createNotification({
+        recipient: currentUser._id,
+        sender: targetUserId,
+        type: 'match',
+        title: "⭐ It's a Cosmic Match!",
+        body: `You and ${targetUser.name || 'someone'} matched via Super Like!`,
+        data: { matchId: match._id.toString() }
+      });
+    }
+  } else if (!wasLikedAlready) {
+    // Send high-priority Super Like notification
+    await createNotification({
+      recipient: targetUserId,
+      sender: currentUser._id,
+      type: 'like',
+      title: '⭐ Super Like Received!',
+      body: comment ? `${currentUser.name || 'Someone'} commented on your profile: "${comment}"` : `${currentUser.name || 'Someone'} Super Liked your profile!`,
+      data: { likerId: currentUser._id.toString(), isSuperLike: true, comment }
+    });
+  }
+
+  res.json({
+    success: true,
+    matched: isMutual,
+    isNewMatch: isNewMatchCreated,
+    message: isMutual ? "It's a Cosmic Match!" : 'Super Like sent successfully!',
+    match: match ? await match.populate('users', 'name photos dob bio zodiacSign location prompts') : null,
+    superLikesRemaining: permissions.superLikesPerWeek === Infinity ? 'Unlimited' : Math.max(0, permissions.superLikesPerWeek - currentUser.weeklySuperLikesCount)
+  });
+}));
+
+// POST Rewind last passed user
+router.post('/rewind', protect, asyncHandler(async (req, res) => {
+  const { getUserTierPermissions } = require('../utils/tierLimits');
+  const currentUser = await User.findById(req.user._id);
+  const permissions = getUserTierPermissions(currentUser);
+
+  if (permissions.rewindsPerDay <= 0) {
+    return res.status(403).json({
+      limitReached: true,
+      message: 'Rewind is available on Premium plans and above. Upgrade to rewind your last pass!',
+      tierRequired: 'Premium'
+    });
+  }
+
+  const now = new Date();
+  const lastReset = currentUser.lastRewindResetDate ? new Date(currentUser.lastRewindResetDate) : new Date(0);
+  const isDifferentDay = (now - lastReset) > (24 * 60 * 60 * 1000);
+
+  if (isDifferentDay) {
+    currentUser.dailyRewindsCount = 0;
+    currentUser.lastRewindResetDate = now;
+  }
+
+  if (currentUser.dailyRewindsCount >= permissions.rewindsPerDay) {
+    return res.status(403).json({
+      limitReached: true,
+      message: `You have used your ${permissions.rewindsPerDay} daily rewinds. Upgrade to Platinum for Unlimited Rewinds!`,
+      tierRequired: 'Platinum'
+    });
+  }
+
+  if (!currentUser.passes || currentUser.passes.length === 0) {
+    return res.status(400).json({
+      success: false,
+      message: 'No passed profiles to rewind'
+    });
+  }
+
+  // Remove the most recently passed user from passes array
+  const lastPassedUserId = currentUser.passes.pop();
+  currentUser.dailyRewindsCount = (currentUser.dailyRewindsCount || 0) + 1;
+  await currentUser.save();
+
+  const restoredUser = await User.findById(lastPassedUserId).select('-password');
+
+  res.json({
+    success: true,
+    message: 'Profile rewound successfully!',
+    restoredUser,
+    rewindsRemaining: permissions.rewindsPerDay === Infinity ? 'Unlimited' : Math.max(0, permissions.rewindsPerDay - currentUser.dailyRewindsCount)
   });
 }));
 

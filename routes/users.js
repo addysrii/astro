@@ -9,6 +9,21 @@ router.get('/me', protect, asyncHandler(async (req, res) => {
   res.json(req.user);
 }));
 
+// Helper: check if a photo URL is a real CDN-hosted photo (not a local URI or placeholder)
+const isValidCloudPhoto = (url) => {
+  if (!url || typeof url !== 'string') return false;
+  const trimmed = url.trim();
+  // Must be https and NOT a local file URI, data URI, or known placeholder domain
+  return trimmed.startsWith('https://') &&
+    !trimmed.includes('images.unsplash.com') &&
+    !trimmed.includes('googleusercontent.com') &&
+    !trimmed.includes('gravatar.com') &&
+    !trimmed.includes('lh3.google') &&
+    !trimmed.startsWith('file://') &&
+    !trimmed.startsWith('data:') &&
+    !trimmed.startsWith('/');
+};
+
 router.put('/me', protect, asyncHandler(async (req, res) => {
   const updates = req.body;
   
@@ -32,6 +47,33 @@ router.put('/me', protect, asyncHandler(async (req, res) => {
     updates.mulank = getMulank(updates.dob);
     updates.bhagyank = getBhagyank(updates.dob);
   }
+
+  // ── Photo sanitization & deduplication ─────────────────────────────────────
+  // Filter submitted photos: only keep real CDN URLs (Cloudinary etc.)
+  // This prevents local file:// URIs or Unsplash placeholders from being saved to DB.
+  if (Array.isArray(updates.photos)) {
+    // Deduplicate first, then validate
+    const uniquePhotos = [...new Set(updates.photos.map(p => (typeof p === 'string' ? p.trim() : '')).filter(Boolean))];
+    const validNewPhotos = uniquePhotos.filter(isValidCloudPhoto);
+
+    if (validNewPhotos.length > 0) {
+      // Use only unique, valid CDN-hosted photos
+      updates.photos = validNewPhotos;
+    } else {
+      // All submitted photos were local/placeholder — preserve existing DB photos instead of overwriting with junk
+      const existingUser = await User.findById(req.user._id).select('photos');
+      const existingValidPhotos = [...new Set((existingUser?.photos || []).filter(isValidCloudPhoto))];
+      if (existingValidPhotos.length > 0) {
+        // Keep existing valid photos, don't save the bad ones
+        delete updates.photos;
+        console.log(`[PUT /me] Skipped saving photos for user ${req.user._id} — no valid CDN URLs in submitted photos. Keeping existing ${existingValidPhotos.length} photo(s).`);
+      } else {
+        // No valid photos anywhere — remove photos from update so DB doesn't get garbage
+        delete updates.photos;
+      }
+    }
+  }
+  // ───────────────────────────────────────────────────────────────────────────
 
   const user = await User.findByIdAndUpdate(req.user._id, updates, { new: true }).select('-password');
   res.json(user);
@@ -219,8 +261,10 @@ router.put('/premium', protect, asyncHandler(async (req, res) => {
   res.json(user);
 }));
 
-// GET /api/users/likes-received
 router.get('/likes-received', protect, asyncHandler(async (req, res) => {
+  const { getUserTierPermissions } = require('../utils/tierLimits');
+  const permissions = getUserTierPermissions(req.user);
+
   // Query all users who have liked the current user but are not mutually matched yet
   const Match = require('../models/Match');
   const activeMatches = await Match.find({ users: req.user._id });
@@ -229,9 +273,28 @@ router.get('/likes-received', protect, asyncHandler(async (req, res) => {
   const likesReceived = await User.find({
     likes: req.user._id,
     _id: { $nin: [...matchedUserIds, req.user._id] }
-  }).select('name photos zodiacSign relationshipIntent');
+  }).select('name photos zodiacSign relationshipIntent profession height');
 
-  res.json(likesReceived);
+  const maxRevealed = permissions.maxLikesRevealed;
+
+  const formattedLikes = likesReceived.map((u, idx) => {
+    const isVisible = idx < maxRevealed;
+    return {
+      _id: u._id,
+      id: u._id,
+      name: isVisible ? u.name : `Secret Admirer ${idx + 1}`,
+      photos: isVisible ? u.photos : [],
+      photo: isVisible ? (u.photos?.[0] || null) : null,
+      zodiacSign: isVisible ? u.zodiacSign : '✦',
+      relationshipIntent: isVisible ? u.relationshipIntent : 'Liked your profile',
+      profession: isVisible ? u.profession : null,
+      height: isVisible ? u.height : null,
+      isLocked: !isVisible,
+      tierRequired: 'Premium'
+    };
+  });
+
+  res.json(formattedLikes);
 }));
 
 // GET /api/users/blocked
