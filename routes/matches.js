@@ -127,6 +127,12 @@ router.get('/', protect, asyncHandler(async (req, res) => {
     return matchObj;
   }));
 
+  matchesWithMessages.sort((a, b) => {
+    const timeA = a.latestMessage ? new Date(a.latestMessage.createdAt).getTime() : (a.createdAt ? new Date(a.createdAt).getTime() : 0);
+    const timeB = b.latestMessage ? new Date(b.latestMessage.createdAt).getTime() : (b.createdAt ? new Date(b.createdAt).getTime() : 0);
+    return timeB - timeA;
+  });
+
   res.json(matchesWithMessages);
 }));
 

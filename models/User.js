@@ -55,6 +55,7 @@ const userSchema = new mongoose.Schema({
   notifMessages: { type: Boolean, default: true },
   notifNudges: { type: Boolean, default: true },
   notifMarketing: { type: Boolean, default: false },
+  readReceiptsEnabled: { type: Boolean, default: true },
   astroFactor: { type: Boolean, default: true },
   vedicChart: {
     suryaRashi: { type: String },
@@ -79,6 +80,49 @@ const userSchema = new mongoose.Schema({
   verifiedAt: { type: Date },
   verificationScore: { type: Number },
   verificationSelfie: { type: String },
+  ageVerified: { type: Boolean, default: false },
+  tier: { type: String, default: 'Free' }, // Free, Premium, Elite, Platinum, Black, Infinite, Forever, Business, Travel
+  videoIntro: { type: String },
+  voiceIntro: { type: String },
+  personalityQuiz: {
+    loveLanguage: { type: String },
+    attachmentStyle: { type: String },
+    communicationStyle: { type: String },
+    introvertExtrovert: { type: String },
+    interests: [{ type: String }],
+    hobbies: [{ type: String }],
+    weekendPreferences: { type: String },
+    futureGoals: { type: String },
+    dealBreakers: [{ type: String }]
+  },
+  astrologyDetails: {
+    risingSign: { type: String },
+    birthChartData: { type: mongoose.Schema.Types.Mixed }
+  },
+  safetyVerification: {
+    govtIdVerified: { type: Boolean, default: false },
+    selfieVerified: { type: Boolean, default: false },
+    isFakeProfile: { type: Boolean, default: false },
+    backgroundBadge: { type: Boolean, default: false },
+    screenshotAlerts: { type: Boolean, default: false }
+  },
+  profileFeatures: {
+    voicePrompt: { type: String },
+    icebreakers: [{ type: String }],
+    spotifyMusic: { type: String },
+    instagram: { type: String },
+    travelMap: [{ type: String }],
+    favoriteMovies: [{ type: String }],
+    books: [{ type: String }],
+    bucketList: [{ type: String }],
+    mbti: { type: String }
+  },
+  gamification: {
+    dailyStreak: { type: Number, default: 0 },
+    lastActiveDate: { type: Date },
+    personalityBadges: [{ type: String }],
+    completionRewardClaimed: { type: Boolean, default: false }
+  },
   createdAt: { type: Date, default: Date.now }
 });
 

@@ -95,7 +95,7 @@ async function runAllTests() {
 
   // Test 7: Optional Birth Time Handling
   console.log('\nTest 7: Optional birth time handling');
-  const noTimeChart = await calculateVedicBirthChart({ name: 'NoTimeUser', dob: '2004-04-11T00:00:00.000Z' });
+  const noTimeChart = await calculateVedicBirthChart({ name: 'NoTimeUser', dob: '2004-04-11T00:00:00.000Z', birthCity: 'New Delhi' });
   assert(Boolean(noTimeChart.suryaRashi) && Boolean(noTimeChart.chandraRashi), 'Calculates Rashi positions without birthTime');
   assert(noTimeChart.lagna === null, 'Sets lagna to null when birthTime is not provided');
 

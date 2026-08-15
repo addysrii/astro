@@ -103,4 +103,94 @@ router.get('/thread/:userId', protect, asyncHandler(async (req, res) => {
   res.json(messages);
 }));
 
+// Mark thread messages as read
+router.post('/mark-read', protect, asyncHandler(async (req, res) => {
+  const { targetUserId } = req.body;
+  if (!targetUserId) {
+    res.status(400);
+    throw new Error('Missing targetUserId');
+  }
+
+  const currentUser = await User.findById(req.user._id);
+  const targetUser = await User.findById(targetUserId);
+
+  if (!targetUser) {
+    res.status(404);
+    throw new Error('User not found');
+  }
+
+  const currentAllows = currentUser.readReceiptsEnabled !== false;
+  const targetAllows = targetUser.readReceiptsEnabled !== false;
+
+  const now = new Date();
+  await Message.updateMany(
+    { from: targetUserId, to: req.user._id, isRead: false },
+    { $set: { isRead: true, readAt: now } }
+  );
+
+  const io = req.app.get('io');
+  if (io && currentAllows && targetAllows) {
+    io.to(targetUserId.toString()).emit('messages_read', {
+      byUserId: req.user._id.toString(),
+      readAt: now
+    });
+  }
+
+  res.json({ success: true, readReceiptsEnabled: currentAllows && targetAllows });
+}));
+
+// POST /api/messages/ai-coach - Get coached replies
+router.post('/ai-coach', protect, asyncHandler(async (req, res) => {
+  const { targetUserId, tone } = req.body;
+  const { generateCoachedReplies } = require('../services/aiCoachService');
+  const targetUser = targetUserId ? await User.findById(targetUserId) : null;
+  const replies = generateCoachedReplies(req.user, targetUser, [], tone || 'flirty');
+  res.json({ success: true, tone: tone || 'flirty', replies });
+}));
+
+// POST /api/messages/analyzer - Get conversation analysis
+router.post('/analyzer', protect, asyncHandler(async (req, res) => {
+  const { targetUserId } = req.body;
+  const { analyzeConversation } = require('../services/aiCoachService');
+  const threadMessages = targetUserId ? await Message.find({
+    $or: [
+      { from: req.user._id, to: targetUserId },
+      { from: targetUserId, to: req.user._id }
+    ]
+  }) : [];
+  const analysis = analyzeConversation(threadMessages);
+  res.json({ success: true, analysis });
+}));
+
+// POST /api/messages/compatibility-report - Get AI Compatibility Breakdown & Astrology Synastry
+router.post('/compatibility-report', protect, asyncHandler(async (req, res) => {
+  const { targetUserId } = req.body;
+  const { generateCompatibilityReport } = require('../services/aiCoachService');
+  const { calculateAstrologyCompatibility } = require('../services/astrologyService');
+  
+  const targetUser = targetUserId ? await User.findById(targetUserId) : null;
+  const report = generateCompatibilityReport(req.user, targetUser);
+  const astroSynastry = calculateAstrologyCompatibility(req.user.vedicChart, targetUser?.vedicChart);
+
+  res.json({ success: true, report, astroSynastry });
+}));
+
+// POST /api/messages/flags-detection - Green & Red Flag Detection
+router.post('/flags-detection', protect, asyncHandler(async (req, res) => {
+  const { targetUserId } = req.body;
+  const { detectFlags } = require('../services/aiCoachService');
+  const targetUser = targetUserId ? await User.findById(targetUserId) : null;
+  const flags = detectFlags(targetUser);
+  res.json({ success: true, ...flags });
+}));
+
+// POST /api/messages/date-planner - AI Date Planner
+router.post('/date-planner', protect, asyncHandler(async (req, res) => {
+  const { targetUserId, location } = req.body;
+  const { generateDateIdeas } = require('../services/aiCoachService');
+  const targetUser = targetUserId ? await User.findById(targetUserId) : null;
+  const datePlan = generateDateIdeas(req.user, targetUser, location || 'City');
+  res.json({ success: true, datePlan });
+}));
+
 module.exports = router;

@@ -30,9 +30,21 @@ const optionalAuth = asyncHandler(async (req, res, next) => {
 });
 
 const PLAN_PRICES_INR = {
-  Weekly: 199,
-  Monthly: 499,
-  Annual: 1499,
+  Free: 0,
+  Monthly: 899,
+  '3Month': 2499,
+  Annual: 8999,
+  Premium: 899,
+  Elite: 1499,
+  'Elite3Month': 3999,
+  'EliteAnnual': 9999,
+  Platinum: 4999,
+  'Platinum3Month': 12999,
+  Black: 15000,
+  Infinite: 50000,
+  Forever: 999,
+  Business: 499,
+  Travel: 499,
   Boost: 99
 };
 
@@ -136,14 +148,15 @@ router.post('/razorpay/verify-payment', optionalAuth, asyncHandler(async (req, r
     );
   } catch (e) {}
 
-  let updatedUser = { ...req.user, isPremium: true, planSelected };
+  let updatedUser = { ...req.user, isPremium: true, planSelected, tier: planSelected };
   if (req.user && req.user._id) {
     try {
       const dbUser = await User.findByIdAndUpdate(
         req.user._id,
         {
           isPremium: true,
-          planSelected: planSelected
+          planSelected: planSelected,
+          tier: planSelected
         },
         { new: true }
       ).select('-password').catch(() => null);

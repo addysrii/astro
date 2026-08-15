@@ -132,6 +132,15 @@ async function verifyFaceBiometrics({ selfieImage, profilePhoto, userName }) {
     throw new Error('Live selfie image is required for face screening.');
   }
 
+  if (!profilePhoto) {
+    return {
+      isVerified: false,
+      confidenceScore: 0,
+      reason: 'Please upload at least one profile photo first so we can match your face against it.',
+      verifiedAt: null
+    };
+  }
+
   const selfieBuffer = getBufferFromImage(selfieImage);
   const profileBuffer = getBufferFromImage(profilePhoto);
 
