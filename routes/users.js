@@ -318,11 +318,24 @@ router.post('/ai-vedic-chart', protect, asyncHandler(async (req, res) => {
 // POST /api/users/verify-face - Authoritative AWS Rekognition Face Verification
 router.post('/verify-face', protect, asyncHandler(async (req, res) => {
   const { verifyFaceBiometrics } = require('../services/faceVerificationService');
-  const { selfieImage, profilePhoto: clientProfilePhoto } = req.body;
+  const { selfieImage, profilePhotos: clientPhotos, profilePhoto: clientSinglePhoto } = req.body;
 
-  // Authoritative Backend Profile Photo Retrieval: Use req.user.photos[0] from MongoDB or client fallback if photo not yet uploaded
-  const userPhoto = (req.user.photos && req.user.photos.length > 0) ? req.user.photos[0] : null;
-  const profilePhoto = (userPhoto && userPhoto.startsWith('http')) ? userPhoto : (clientProfilePhoto || userPhoto);
+  // Filter out Google account avatars
+  const userCustomPhotos = (req.user.photos || []).filter(p => p && typeof p === 'string' && !p.includes('googleusercontent.com') && !p.includes('gravatar.com'));
+  const clientProvided = Array.isArray(clientPhotos) ? clientPhotos : (clientSinglePhoto ? [clientSinglePhoto] : []);
+  const referencePhotos = [...new Set([...userCustomPhotos, ...clientProvided])].filter(p => p && p.length > 20 && !p.includes('googleusercontent.com'));
+
+  if (referencePhotos.length < 3) {
+    req.user.isVerified = false;
+    req.user.verificationStatus = 'FAILED';
+    await req.user.save();
+    return res.json({
+      success: false,
+      isVerified: false,
+      status: 'FAILED',
+      reason: `Minimum 3 uploaded profile photos required before face verification. You have ${referencePhotos.length}/3 photos.`
+    });
+  }
 
   // Security: Production simulator bypass protection
   const isProd = process.env.NODE_ENV === 'production';
@@ -332,7 +345,7 @@ router.post('/verify-face', protect, asyncHandler(async (req, res) => {
     ? { isVerified: true, status: 'VERIFIED', matchScore: 0.99, verifiedAt: new Date() }
     : await verifyFaceBiometrics({
         selfieImage,
-        profilePhoto,
+        referencePhotos,
         userName: req.user.name
       });
 

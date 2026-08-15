@@ -46,9 +46,9 @@ function getRekognitionClient() {
 }
 
 /**
- * Perform AWS Rekognition Face Detection & Face Matching Verification
+ * Perform AWS Rekognition Face Matching across Minimum 3 User-Uploaded Profile Photos
  */
-async function verifyFaceBiometrics({ selfieImage, profilePhoto, userName }) {
+async function verifyFaceBiometrics({ selfieImage, referencePhotos = [], userName }) {
   // Fail Closed if AWS Rekognition credentials are not configured
   if (!isAwsConfigured()) {
     return {
@@ -75,20 +75,15 @@ async function verifyFaceBiometrics({ selfieImage, profilePhoto, userName }) {
     };
   }
 
-  if (!profilePhoto || typeof profilePhoto !== 'string' || profilePhoto.length < 30) {
-    return {
-      isVerified: false,
-      status: 'FAILED',
-      reason: 'Primary profile photo is missing. Please upload a clear photo of your face on your profile first.'
-    };
-  }
+  // Filter valid reference photos (ignore Google account avatars)
+  const validPhotos = (Array.isArray(referencePhotos) ? referencePhotos : [referencePhotos])
+    .filter(p => p && typeof p === 'string' && p.length > 30 && !p.includes('googleusercontent.com') && !p.includes('gravatar.com'));
 
-  const profileBuffer = await getBufferFromImageAsync(profilePhoto);
-  if (!profileBuffer || profileBuffer.length < 300) {
+  if (validPhotos.length < 3) {
     return {
       isVerified: false,
       status: 'FAILED',
-      reason: 'Could not load primary profile photo to compare against.'
+      reason: `Minimum 3 uploaded profile photos required before face verification. You have ${validPhotos.length}/3 photos.`
     };
   }
 
@@ -126,54 +121,50 @@ async function verifyFaceBiometrics({ selfieImage, profilePhoto, userName }) {
       };
     }
 
-    // 2. Step 2: Detect Faces in Primary Profile Photo
-    const profileDetectCommand = new DetectFacesCommand({
-      Image: { Bytes: profileBuffer },
-      Attributes: ['DEFAULT']
-    });
-    const profileDetectRes = await client.send(profileDetectCommand);
-    const profileFaces = profileDetectRes.FaceDetails || [];
-
-    if (profileFaces.length === 0) {
-      return {
-        isVerified: false,
-        status: 'FAILED',
-        reason: 'No face detected in primary profile photo. Please upload a clear photo of your face on your profile.'
-      };
-    }
-
-    if (profileFaces.length > 1) {
-      return {
-        isVerified: false,
-        status: 'FAILED',
-        reason: 'Multiple faces detected in profile photo. Please use a profile photo with only your face.'
-      };
-    }
-
-    // 3. Step 3: Compare Live Selfie Face against Primary Profile Photo
+    // 2. Step 2: Compare Live Selfie against ALL 3+ Uploaded Profile Photos
     const threshold = parseFloat(process.env.FACE_MATCH_THRESHOLD || '70');
-    const compareCommand = new CompareFacesCommand({
-      SourceImage: { Bytes: selfieBuffer },
-      TargetImage: { Bytes: profileBuffer },
-      SimilarityThreshold: threshold
-    });
+    let bestMatchScore = 0;
+    let matchFound = false;
 
-    const compareRes = await client.send(compareCommand);
-    const matches = compareRes.FaceMatches || [];
+    for (let i = 0; i < validPhotos.length; i++) {
+      const photoUrl = validPhotos[i];
+      const profileBuffer = await getBufferFromImageAsync(photoUrl);
+      if (!profileBuffer || profileBuffer.length < 300) continue;
 
-    if (matches.length > 0) {
-      const topMatch = matches[0];
-      const matchScore = topMatch.Similarity ? topMatch.Similarity / 100 : 0.95;
+      try {
+        const compareCommand = new CompareFacesCommand({
+          SourceImage: { Bytes: selfieBuffer },
+          TargetImage: { Bytes: profileBuffer },
+          SimilarityThreshold: threshold
+        });
+
+        const compareRes = await client.send(compareCommand);
+        const matches = compareRes.FaceMatches || [];
+
+        if (matches.length > 0) {
+          const topMatch = matches[0];
+          const score = topMatch.Similarity ? topMatch.Similarity / 100 : 0.95;
+          bestMatchScore = Math.max(bestMatchScore, score);
+          matchFound = true;
+          console.log(`[AWS Rekognition] Face match APPROVED against profile photo #${i + 1} (${(score * 100).toFixed(1)}% similarity)`);
+          break; // Verified successfully!
+        }
+      } catch (err) {
+        console.warn(`[AWS Rekognition] Comparison error on photo #${i + 1}:`, err.message);
+      }
+    }
+
+    if (matchFound) {
       return {
         isVerified: true,
         status: 'VERIFIED',
-        matchScore
+        matchScore: bestMatchScore || 0.95
       };
     } else {
       return {
         isVerified: false,
         status: 'FAILED',
-        reason: 'Face does not match profile photo.',
+        reason: 'Face does not match any of your uploaded profile photos.',
         matchScore: 0
       };
     }
