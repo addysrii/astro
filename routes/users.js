@@ -315,38 +315,46 @@ router.post('/ai-vedic-chart', protect, asyncHandler(async (req, res) => {
   res.json({ success: true, chart: chartData, cached: false });
 }));
 
-// POST /api/users/verify-face - Real-Time Biometrics Face Screening & Verification
+// POST /api/users/verify-face - Authoritative Face Detection & Embedding Verification
 router.post('/verify-face', protect, asyncHandler(async (req, res) => {
   const { verifyFaceBiometrics } = require('../services/faceVerificationService');
-  const { selfieImage, profilePhoto: clientProfilePhoto, isSimulatorBypass } = req.body;
+  const { selfieImage } = req.body;
 
-  const profilePhoto = clientProfilePhoto || (req.user.photos && req.user.photos[0]) || selfieImage || '';
+  // Security: Retrieve primary profile photo directly from MongoDB User model
+  const profilePhoto = (req.user.photos && req.user.photos.length > 0) ? req.user.photos[0] : null;
 
-  const verificationResult = (isSimulatorBypass || process.env.BYPASS_FACE_VERIFICATION === 'true')
-    ? { isVerified: true, confidenceScore: 99.8, reason: 'Simulator mode bypass verified.', verifiedAt: new Date() }
+  // Security: Production simulator bypass protection
+  const isProd = process.env.NODE_ENV === 'production';
+  const isBypassAllowed = !isProd && (req.body.isSimulatorBypass === true || process.env.BYPASS_FACE_VERIFICATION === 'true');
+
+  const verificationResult = isBypassAllowed
+    ? { isVerified: true, status: 'VERIFIED', matchScore: 0.99, verifiedAt: new Date() }
     : await verifyFaceBiometrics({
-        selfieImage: selfieImage || profilePhoto,
+        selfieImage,
         profilePhoto,
         userName: req.user.name
       });
 
   if (verificationResult.isVerified) {
     req.user.isVerified = true;
-    req.user.verifiedAt = verificationResult.verifiedAt || new Date();
-    req.user.verificationScore = verificationResult.confidenceScore || 99.8;
-    req.user.verificationSelfie = selfieImage || profilePhoto;
+    req.user.verificationStatus = 'VERIFIED';
+    req.user.verificationMethod = 'face_match_mvp';
+    req.user.matchScore = verificationResult.matchScore || 0.95;
+    req.user.verifiedAt = new Date();
     await req.user.save();
   } else {
     req.user.isVerified = false;
+    req.user.verificationStatus = 'FAILED';
+    req.user.verificationMethod = 'face_match_mvp';
+    req.user.matchScore = verificationResult.matchScore || 0;
     await req.user.save();
   }
 
   res.json({
-    success: true,
+    success: verificationResult.isVerified,
     isVerified: req.user.isVerified,
-    confidenceScore: verificationResult.confidenceScore,
-    reason: verificationResult.reason,
-    verifiedAt: req.user.verifiedAt
+    status: req.user.verificationStatus,
+    reason: verificationResult.reason || (req.user.isVerified ? 'Verification passed successfully.' : 'Face match failed.')
   });
 }));
 
