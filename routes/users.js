@@ -109,7 +109,7 @@ router.delete('/me', protect, asyncHandler(async (req, res) => {
 
   // 2. Delete all messages sent by or received by this user
   const Message = require('../models/Message');
-  await Message.deleteMany({ $or: [{ sender: userId }, { recipient: userId }] });
+  await Message.deleteMany({ $or: [{ from: userId }, { to: userId }] });
 
   // 3. Remove user from other users' blockedUsers lists
   await User.updateMany(
@@ -134,7 +134,8 @@ router.post('/block', protect, asyncHandler(async (req, res) => {
   }
 
   const currentUser = await User.findById(req.user._id);
-  if (!currentUser.blockedUsers.includes(targetUserId)) {
+  const isAlreadyBlocked = (currentUser.blockedUsers || []).some(id => id.toString() === targetUserId.toString());
+  if (!isAlreadyBlocked) {
     currentUser.blockedUsers.push(targetUserId);
     await currentUser.save();
   }
@@ -166,7 +167,8 @@ router.post('/report', protect, asyncHandler(async (req, res) => {
 
   // Automatically add the reported user to the blocklist for safety
   const currentUser = await User.findById(req.user._id);
-  if (!currentUser.blockedUsers.includes(targetUserId)) {
+  const isAlreadyBlocked = (currentUser.blockedUsers || []).some(id => id.toString() === targetUserId.toString());
+  if (!isAlreadyBlocked) {
     currentUser.blockedUsers.push(targetUserId);
     await currentUser.save();
     
@@ -333,6 +335,9 @@ router.post('/verify-face', protect, asyncHandler(async (req, res) => {
     req.user.verifiedAt = verificationResult.verifiedAt || new Date();
     req.user.verificationScore = verificationResult.confidenceScore || 99.8;
     req.user.verificationSelfie = selfieImage || profilePhoto;
+    await req.user.save();
+  } else {
+    req.user.isVerified = false;
     await req.user.save();
   }
 

@@ -33,12 +33,15 @@ router.post('/', protect, asyncHandler(async (req, res) => {
   const message = await Message.create({ from: req.user._id, to, text });
 
   // Send message push and in-app notification
+  const isImageMsg = typeof text === 'string' && (text.startsWith('http://') || text.startsWith('https://') || text.includes('cloudinary.com'));
+  const notificationBody = isImageMsg ? '📷 Sent a photo' : (text.length > 65 ? `${text.substring(0, 65)}...` : text);
+
   await createNotification({
     recipient: to,
     sender: req.user._id,
     type: 'message',
     title: currentUser.name || 'New Message',
-    body: text.length > 65 ? `${text.substring(0, 65)}...` : text,
+    body: notificationBody,
     data: { senderId: req.user._id.toString() }
   });
 
@@ -94,12 +97,28 @@ router.get('/thread/:userId', protect, asyncHandler(async (req, res) => {
     throw new Error('Access denied');
   }
 
-  const messages = await Message.find({
+  const currentAllows = currentUser.readReceiptsEnabled !== false;
+  const targetAllows = targetUser.readReceiptsEnabled !== false;
+  const readReceiptsEnabled = currentAllows && targetAllows;
+
+  let messages = await Message.find({
     $or: [
       { from: req.user._id, to: userId },
       { from: userId, to: req.user._id }
     ]
   }).sort('createdAt');
+
+  // If read receipts are disabled by either user, mask isRead as false for messages sent by req.user._id
+  if (!readReceiptsEnabled) {
+    messages = messages.map(m => {
+      const mObj = m.toObject();
+      if (mObj.from.toString() === req.user._id.toString()) {
+        mObj.isRead = false;
+      }
+      return mObj;
+    });
+  }
+
   res.json(messages);
 }));
 

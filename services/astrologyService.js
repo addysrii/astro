@@ -31,7 +31,7 @@ function calculateAstrologyCompatibility(userChart1, userChart2) {
 
   const isCompatibleElements = 
     (tattva1.includes('Fire') && tattva2.includes('Air')) ||
-    (tattva1.includes('Air') && tattva1.includes('Fire')) ||
+    (tattva1.includes('Air') && tattva2.includes('Fire')) ||
     (tattva1.includes('Water') && tattva2.includes('Earth')) ||
     (tattva1.includes('Earth') && tattva2.includes('Water')) ||
     (tattva1 === tattva2);

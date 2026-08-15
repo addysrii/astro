@@ -106,13 +106,13 @@ router.get('/', protect, asyncHandler(async (req, res) => {
   const Message = require('../models/Message');
 
   const filteredMatches = matches.filter(match => {
-    const otherUser = match.users.find(u => u._id.toString() !== req.user._id.toString());
+    const otherUser = (match.users || []).find(u => u && u._id && u._id.toString() !== req.user._id.toString());
     if (!otherUser) return false;
     return !allBlockedIds.includes(otherUser._id.toString());
   });
 
   const matchesWithMessages = await Promise.all(filteredMatches.map(async (match) => {
-    const otherUser = match.users.find(u => u._id.toString() !== req.user._id.toString());
+    const otherUser = (match.users || []).find(u => u && u._id && u._id.toString() !== req.user._id.toString());
     let latestMessage = null;
     if (otherUser) {
       latestMessage = await Message.findOne({
@@ -330,15 +330,16 @@ router.post('/like', protect, asyncHandler(async (req, res) => {
   }
 
   // Add to likes if not already liked
-  let wasLikedAlready = currentUser.likes.includes(targetUserId);
+  let wasLikedAlready = (currentUser.likes || []).some(id => id.toString() === targetUserId.toString());
   if (!wasLikedAlready) {
     currentUser.likes.push(targetUserId);
     await currentUser.save();
   }
 
   // Check if target user likes current user (mutual match)
-  const isMutual = targetUser.likes.includes(currentUser._id);
+  const isMutual = (targetUser.likes || []).some(id => id.toString() === currentUser._id.toString());
   let match = null;
+  let isNewMatchCreated = false;
 
   if (isMutual) {
     // Check if Match document already exists
@@ -347,6 +348,7 @@ router.post('/like', protect, asyncHandler(async (req, res) => {
     });
 
     if (!match) {
+      isNewMatchCreated = true;
       // Calculate final match score
       const analysis = computeCompatibility(currentUser, targetUser);
       match = await Match.create({
@@ -386,6 +388,7 @@ router.post('/like', protect, asyncHandler(async (req, res) => {
 
   res.json({
     matched: isMutual,
+    isNewMatch: isNewMatchCreated,
     match: match ? await match.populate('users', 'name photos dob bio zodiacSign location prompts') : null
   });
 }));
@@ -418,7 +421,8 @@ router.post('/pass', protect, asyncHandler(async (req, res) => {
   }
 
   const currentUser = await User.findById(req.user._id);
-  if (!currentUser.passes.includes(targetUserId)) {
+  const wasPassedAlready = (currentUser.passes || []).some(id => id.toString() === targetUserId.toString());
+  if (!wasPassedAlready) {
     currentUser.passes.push(targetUserId);
     await currentUser.save();
   }

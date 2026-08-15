@@ -380,7 +380,7 @@ router.post('/send-otp', asyncHandler(async (req, res) => {
     if (smsProvider === 'hspsms' && hspsmsUsername && hspsmsApiKey) {
       try {
         const mobileNumber = phone.replace('+', '');
-        const message = encodeURIComponent(`Your Aura verification code is ${otp}. Valid for 5 minutes. Do not share this code with anyone.`);
+        const message = encodeURIComponent(`${otp} is the OTP for Auradating. Please do not share this OTP with anyone. This SMS has been sent from GuestRAR.`);
         const hspsmsUrl = `http://sms.hspsms.com/sendSMS?username=${encodeURIComponent(hspsmsUsername)}&message=${message}&sendername=${encodeURIComponent(hspsmsSenderName)}&smstype=${hspsmsSmsType}&numbers=${mobileNumber}&apikey=${hspsmsApiKey}`;
 
         const response = await fetch(hspsmsUrl);

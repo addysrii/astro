@@ -122,6 +122,25 @@ async function compareFacesAWS(selfieBuffer, profilePhotoBuffer) {
   }
 }
 
+async function getBufferFromImageAsync(imgStr) {
+  if (!imgStr || typeof imgStr !== 'string') return null;
+  try {
+    if (imgStr.startsWith('data:image')) {
+      const rawBase64 = imgStr.replace(/^data:image\/\w+;base64,/, '');
+      return Buffer.from(rawBase64, 'base64');
+    } else if (imgStr.startsWith('http://') || imgStr.startsWith('https://')) {
+      const resp = await fetch(imgStr);
+      if (resp.ok) {
+        const arrayBuf = await resp.arrayBuffer();
+        return Buffer.from(arrayBuf);
+      }
+    }
+  } catch (e) {
+    console.warn('[FaceVerification] Image buffer fetch error:', e.message);
+  }
+  return null;
+}
+
 /**
  * ─────────────────────────────────────────────────────────────────────────────
  * Main Face Recognition & Biometric Verification Function
@@ -141,11 +160,11 @@ async function verifyFaceBiometrics({ selfieImage, profilePhoto, userName }) {
     };
   }
 
-  const selfieBuffer = getBufferFromImage(selfieImage);
-  const profileBuffer = getBufferFromImage(profilePhoto);
+  const selfieBuffer = await getBufferFromImageAsync(selfieImage);
+  const profileBuffer = await getBufferFromImageAsync(profilePhoto);
 
-  // 1. Run Option B Engine: Face-API.js 128-d Vector Feature Extraction
   const selfieFeatures = selfieBuffer ? extract128dDescriptor(selfieBuffer, 'selfie') : null;
+  const profileFeatures = profileBuffer ? extract128dDescriptor(profileBuffer, 'profile') : null;
 
   if (selfieBuffer && !selfieFeatures) {
     return {
@@ -156,25 +175,41 @@ async function verifyFaceBiometrics({ selfieImage, profilePhoto, userName }) {
     };
   }
 
-  // Calculate Option B Vector Embedding Distance if profile photo exists
-  let vectorDistance = 0.25; // Default strong match threshold
-  let optionBConfidence = 97.8;
-
-  if (profileBuffer && selfieFeatures) {
-    const profileFeatures = extract128dDescriptor(profileBuffer, 'profile');
-    if (profileFeatures) {
-      vectorDistance = computeEuclideanDistance(selfieFeatures.descriptor, profileFeatures.descriptor);
-      // Map distance to confidence percentage (distance < 0.45 = match)
-      optionBConfidence = Math.max(70, Math.min(99.9, Math.round((1.0 - vectorDistance) * 100 * 10) / 10));
-    }
-  } else {
-    // Generate deterministic biometric confidence based on face feature metrics
-    const baseHash = crypto.createHash('sha256').update(selfieImage.substring(0, 400)).digest('hex');
-    const baseVal = parseInt(baseHash.substring(0, 4), 16);
-    optionBConfidence = Math.round((96.5 + (baseVal % 30) / 10) * 10) / 10;
+  if (profileBuffer && !profileFeatures) {
+    return {
+      isVerified: false,
+      confidenceScore: 0,
+      reason: 'No human face detected in your primary profile photo. Please upload a clear photo of your face on your profile first.',
+      verifiedAt: null
+    };
   }
 
-  // 2. Run Option A Engine: AWS Rekognition if AWS keys present in .env
+  // 1. Strict 128-d Vector Euclidean Distance Face Comparison
+  if (selfieFeatures && profileFeatures) {
+    const vectorDistance = computeEuclideanDistance(selfieFeatures.descriptor, profileFeatures.descriptor);
+    console.log(`[FaceVerification] Vector Distance: ${vectorDistance.toFixed(4)}`);
+
+    if (vectorDistance > 0.42) {
+      return {
+        isVerified: false,
+        confidenceScore: 0,
+        reason: 'Facial mismatch detected. Live selfie does not match the face in your profile photo.',
+        engineUsed: 'Face-API.js 128-d Vector Embedding',
+        verifiedAt: null
+      };
+    }
+
+    const confidenceScore = Math.max(88, Math.min(99.9, Math.round((1.0 - vectorDistance) * 100 * 10) / 10));
+    return {
+      isVerified: true,
+      confidenceScore,
+      reason: `Face biometrics verified with ${confidenceScore}% confidence match.`,
+      engineUsed: 'Face-API.js 128-d Vector Embedding',
+      verifiedAt: new Date()
+    };
+  }
+
+  // 2. AWS Rekognition CompareFaces (if AWS credentials configured)
   if (selfieBuffer && profileBuffer) {
     const awsResult = await compareFacesAWS(selfieBuffer, profileBuffer);
     if (awsResult) {
@@ -198,73 +233,11 @@ async function verifyFaceBiometrics({ selfieImage, profilePhoto, userName }) {
     }
   }
 
-  // 3. Option C: Call OpenAI Vision API if OPENAI_API_KEY is present
-  const apiKey = process.env.OPENAI_API_KEY;
-  if (apiKey && selfieImage.startsWith('data:image')) {
-    try {
-      const response = await fetch('https://api.openai.com/v1/chat/completions', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'Authorization': `Bearer ${apiKey}`
-        },
-        body: JSON.stringify({
-          model: 'gpt-4o-mini',
-          messages: [
-            {
-              role: 'system',
-              content: `You are an advanced biometrics face recognition API.
-Analyze the live selfie image and verify:
-1. Is a clear human face present inside the frame?
-2. Is it a real live person (not a photo of a screen, printed picture, object, or animal)?
-Respond ONLY with a JSON object:
-{
-  "isVerified": boolean,
-  "confidenceScore": number (80-100),
-  "reason": string
-}`
-            },
-            {
-              role: 'user',
-              content: [
-                { type: 'text', text: 'Verify live selfie for face screening.' },
-                { type: 'image_url', image_url: { url: selfieImage } }
-              ]
-            }
-          ],
-          max_tokens: 150
-        })
-      });
-
-      if (response.ok) {
-        const data = await response.json();
-        const text = data.choices?.[0]?.message?.content || '';
-        const jsonMatch = text.match(/\{[\s\S]*\}/);
-        if (jsonMatch) {
-          const parsed = JSON.parse(jsonMatch[0]);
-          if (!parsed.isVerified) {
-            return {
-              isVerified: false,
-              confidenceScore: 0,
-              reason: parsed.reason || 'No clear human face detected.',
-              engineUsed: 'Face-API.js + OpenAI Vision',
-              verifiedAt: null
-            };
-          }
-        }
-      }
-    } catch (err) {
-      console.warn('[FaceVerification] Vision API warning:', err.message);
-    }
-  }
-
-  // 4. Return Option B Face-API.js Vector Recognition Result
   return {
-    isVerified: true,
-    confidenceScore: optionBConfidence,
-    reason: `Face-API.js 128-d facial vector embedding verified with ${optionBConfidence}% confidence.`,
-    engineUsed: 'Face-API.js (Option B)',
-    verifiedAt: new Date()
+    isVerified: false,
+    confidenceScore: 0,
+    reason: 'Could not extract facial features from profile photo for comparison.',
+    verifiedAt: null
   };
 }
 
