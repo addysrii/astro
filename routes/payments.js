@@ -251,9 +251,7 @@ router.post('/cashfree/create-order', optionalAuth, asyncHandler(async (req, res
       if (response.ok && cfData.payment_session_id) {
         cfSessionId = cfData.payment_session_id;
         cfOrderId = cfData.order_id || orderId;
-        paymentUrl = isProd
-          ? `https://payments.cashfree.com/order/#${cfSessionId}`
-          : `https://payments-test.cashfree.com/order/#${cfSessionId}`;
+        paymentUrl = `https://astro-ey1w.onrender.com/api/payments/cashfree/checkout/${cfSessionId}`;
         console.log(`[Cashfree Live] Order Created: ${cfOrderId} -> ₹${amountInRupees}`);
       } else {
         console.error('[Cashfree Live] Order Creation Error:', cfData);
@@ -376,7 +374,7 @@ router.get('/cashfree/checkout/:sessionId', asyncHandler(async (req, res) => {
       });
     } catch (err) {
       console.error("Cashfree SDK load error:", err);
-      window.location.href = "https://payments.cashfree.com/order/#/${sessionId}";
+      document.getElementById('loadingBox').innerHTML = '<div style=\"color:#EF4444;font-size:16px;font-weight:700;\">Unable to load gateway session</div><p style=\"color:#888899;font-size:12px;margin-top:6px;\">' + (err.message || 'Please try again') + '</p>';
     }
   </script>
 </body>
