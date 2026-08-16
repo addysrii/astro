@@ -251,7 +251,9 @@ router.post('/cashfree/create-order', optionalAuth, asyncHandler(async (req, res
       if (response.ok && cfData.payment_session_id) {
         cfSessionId = cfData.payment_session_id;
         cfOrderId = cfData.order_id || orderId;
-        paymentUrl = `${hostedBase}/${cfSessionId}`;
+        paymentUrl = isProd
+          ? `https://payments.cashfree.com/order/#${cfSessionId}`
+          : `https://payments-test.cashfree.com/order/#${cfSessionId}`;
         console.log(`[Cashfree Live] Order Created: ${cfOrderId} -> ₹${amountInRupees}`);
       } else {
         console.error('[Cashfree Live] Order Creation Error:', cfData);

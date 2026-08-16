@@ -1,6 +1,6 @@
 const TIER_LIMITS = {
   Free: {
-    tierName: 'Free',
+    tierName: 'Basic',
     dailySwipes: 10,
     superLikesPerWeek: 1,
     rewindsPerDay: 0,
