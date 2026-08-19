@@ -174,25 +174,34 @@ router.get('/recommendations', protect, asyncHandler(async (req, res) => {
   const userInterestedIn = (currentUser.interestedIn || '').toLowerCase();
 
   let targetGenders = [];
-  if (userInterestedIn.includes('woman') || userInterestedIn.includes('female') || userInterestedIn === 'women') {
-    targetGenders = ['Woman', 'Women', 'Female', 'female', 'woman', 'Trans Woman'];
-  } else if (userInterestedIn.includes('man') || userInterestedIn.includes('male') || userInterestedIn === 'men') {
-    targetGenders = ['Man', 'Men', 'Male', 'male', 'man', 'Trans Man'];
-  } else if (userGender.includes('man') || userGender.includes('male')) {
-    if (userOrientations.some(o => o.includes('gay'))) {
-      targetGenders = ['Man', 'Men', 'Male', 'male', 'man', 'Trans Man'];
-    } else if (userOrientations.some(o => o.includes('bisexual') || o.includes('pansexual'))) {
-      targetGenders = ['Woman', 'Women', 'Female', 'female', 'woman', 'Man', 'Men', 'Male', 'male', 'man', 'Non-binary'];
-    } else {
-      targetGenders = ['Woman', 'Women', 'Female', 'female', 'woman', 'Trans Woman'];
+
+  if (userInterestedIn && !userInterestedIn.includes('everyone') && !userInterestedIn.includes('open')) {
+    if (userInterestedIn.includes('women') || userInterestedIn.includes('woman') || userInterestedIn.includes('female')) {
+      targetGenders.push('Woman', 'Women', 'Female', 'female', 'woman', 'Trans Woman');
     }
-  } else if (userGender.includes('woman') || userGender.includes('female')) {
-    if (userOrientations.some(o => o.includes('lesbian'))) {
-      targetGenders = ['Woman', 'Women', 'Female', 'female', 'woman', 'Trans Woman'];
-    } else if (userOrientations.some(o => o.includes('bisexual') || o.includes('pansexual'))) {
-      targetGenders = ['Woman', 'Women', 'Female', 'female', 'woman', 'Man', 'Men', 'Male', 'male', 'man', 'Non-binary'];
-    } else {
-      targetGenders = ['Man', 'Men', 'Male', 'male', 'man', 'Trans Man'];
+    if (userInterestedIn.includes('men') || userInterestedIn.includes('man') || userInterestedIn.includes('male')) {
+      targetGenders.push('Man', 'Men', 'Male', 'male', 'man', 'Trans Man');
+    }
+    if (userInterestedIn.includes('non-binary') || userInterestedIn.includes('nb') || userInterestedIn.includes('other')) {
+      targetGenders.push('Non-binary', 'Non-binary people', 'Nonbinary', 'Other');
+    }
+  } else if (!userInterestedIn) {
+    if (userGender.includes('man') || userGender.includes('male')) {
+      if (userOrientations.some(o => o.includes('gay'))) {
+        targetGenders = ['Man', 'Men', 'Male', 'male', 'man', 'Trans Man'];
+      } else if (userOrientations.some(o => o.includes('bisexual') || o.includes('pansexual'))) {
+        targetGenders = ['Woman', 'Women', 'Female', 'female', 'woman', 'Man', 'Men', 'Male', 'male', 'man', 'Non-binary'];
+      } else {
+        targetGenders = ['Woman', 'Women', 'Female', 'female', 'woman', 'Trans Woman'];
+      }
+    } else if (userGender.includes('woman') || userGender.includes('female')) {
+      if (userOrientations.some(o => o.includes('lesbian'))) {
+        targetGenders = ['Woman', 'Women', 'Female', 'female', 'woman', 'Trans Woman'];
+      } else if (userOrientations.some(o => o.includes('bisexual') || o.includes('pansexual'))) {
+        targetGenders = ['Woman', 'Women', 'Female', 'female', 'woman', 'Man', 'Men', 'Male', 'male', 'man', 'Non-binary'];
+      } else {
+        targetGenders = ['Man', 'Men', 'Male', 'male', 'man', 'Trans Man'];
+      }
     }
   }
 
@@ -205,16 +214,32 @@ router.get('/recommendations', protect, asyncHandler(async (req, res) => {
 
   let candidates = await User.find(query).select('-password');
 
-  // Filter candidates for MUTUAL SEXUAL ORIENTATION ALIGNMENT:
+  // Filter candidates for MUTUAL SEXUAL ORIENTATION & GENDER PREFERENCE ALIGNMENT:
   candidates = candidates.filter(candidate => {
     const candidateGender = (candidate.gender || '').toLowerCase();
     const candidateOrientations = (Array.isArray(candidate.sexualOrientation) ? candidate.sexualOrientation : [candidate.sexualOrientation || 'Straight']).map(o => String(o).toLowerCase());
     const candidateInterestedIn = (candidate.interestedIn || '').toLowerCase();
 
+    // Verify candidate accepts currentUser's gender
+    if (candidateInterestedIn && !candidateInterestedIn.includes('everyone') && !candidateInterestedIn.includes('open')) {
+      if (userGender.includes('man') || userGender.includes('male')) {
+        if (!candidateInterestedIn.includes('men') && !candidateInterestedIn.includes('man') && !candidateInterestedIn.includes('male')) {
+          return false;
+        }
+      } else if (userGender.includes('woman') || userGender.includes('female')) {
+        if (!candidateInterestedIn.includes('women') && !candidateInterestedIn.includes('woman') && !candidateInterestedIn.includes('female')) {
+          return false;
+        }
+      } else if (userGender.includes('non-binary')) {
+        if (!candidateInterestedIn.includes('non-binary') && !candidateInterestedIn.includes('everyone')) {
+          return false;
+        }
+      }
+    }
+
     if (userGender.includes('man') || userGender.includes('male')) {
       if (candidateGender.includes('woman') || candidateGender.includes('female')) {
         if (candidateOrientations.some(o => o.includes('lesbian'))) return false;
-        if (candidateInterestedIn.includes('woman') && !candidateInterestedIn.includes('men') && !candidateInterestedIn.includes('male') && !candidateInterestedIn.includes('everyone') && !candidateInterestedIn.includes('open')) return false;
       } else if (candidateGender.includes('man') || candidateGender.includes('male')) {
         const isGayOrBi = candidateOrientations.some(o => o.includes('gay') || o.includes('bisexual') || o.includes('pansexual'));
         const acceptsMen = candidateInterestedIn.includes('men') || candidateInterestedIn.includes('male') || candidateInterestedIn.includes('everyone') || candidateInterestedIn.includes('open');
@@ -223,7 +248,6 @@ router.get('/recommendations', protect, asyncHandler(async (req, res) => {
     } else if (userGender.includes('woman') || userGender.includes('female')) {
       if (candidateGender.includes('man') || candidateGender.includes('male')) {
         if (candidateOrientations.some(o => o.includes('gay'))) return false;
-        if (candidateInterestedIn.includes('men') && !candidateInterestedIn.includes('women') && !candidateInterestedIn.includes('female') && !candidateInterestedIn.includes('everyone') && !candidateInterestedIn.includes('open')) return false;
       } else if (candidateGender.includes('woman') || candidateGender.includes('female')) {
         const isLesbianOrBi = candidateOrientations.some(o => o.includes('lesbian') || o.includes('bisexual') || o.includes('pansexual'));
         const acceptsWomen = candidateInterestedIn.includes('women') || candidateInterestedIn.includes('female') || candidateInterestedIn.includes('everyone') || candidateInterestedIn.includes('open');

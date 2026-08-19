@@ -91,9 +91,9 @@ function createUtcDate(parsed, tzOffsetMinutes) {
  * Calculates Lahiri Ayanamsha in degrees for a given Astronomy.AstroTime object
  */
 function calculateLahiriAyanamsa(astronomyTime) {
-  // Astronomy.AstroTime.ut is days relative to J2000.0 (2000-01-01 12:00 UTC)
+  // Official Chitra Paksha Lahiri Ayanamsha (23° 51' 25.5" at epoch J2000.0)
   const T = astronomyTime.ut / 36525.0;
-  return 23.85305556 + (1.3969713 * T) + (0.0003086 * T * T);
+  return 23.8570917 + (1.3969713 * T) + (0.0003086 * T * T);
 }
 
 /**
@@ -123,13 +123,13 @@ async function calculateVedicBirthChart(userData) {
   // 5. Calculate Lahiri Ayanamsha
   const ayanamsa = calculateLahiriAyanamsa(astronomyTime);
 
-  // 6. Calculate Tropical & Sidereal Sun Longitude
-  const sunGeo = Astronomy.GeoVector(Astronomy.Body.Sun, astronomyTime, false);
+  // 6. Calculate Tropical & Sidereal Sun Longitude (with aberration correction)
+  const sunGeo = Astronomy.GeoVector(Astronomy.Body.Sun, astronomyTime, true);
   const sunTropical = Astronomy.Ecliptic(sunGeo).elon;
   const sunSidereal = (sunTropical - ayanamsa + 360) % 360;
 
-  // 7. Calculate Tropical & Sidereal Moon Longitude
-  const moonGeo = Astronomy.GeoVector(Astronomy.Body.Moon, astronomyTime, false);
+  // 7. Calculate Tropical & Sidereal Moon Longitude (with aberration correction)
+  const moonGeo = Astronomy.GeoVector(Astronomy.Body.Moon, astronomyTime, true);
   const moonTropical = Astronomy.Ecliptic(moonGeo).elon;
   const moonSidereal = (moonTropical - ayanamsa + 360) % 360;
 
@@ -137,6 +137,7 @@ async function calculateVedicBirthChart(userData) {
   let lagnaSiderealNorm = null;
   let lagnaStr = null;
   let lagnaDegree = null;
+  let lagnaIndex = null;
 
   if (hasExactBirthTime) {
     const gast = Astronomy.SiderealTime(astronomyTime) * 15.0; // degrees
@@ -155,7 +156,7 @@ async function calculateVedicBirthChart(userData) {
     const lagnaSidereal = (tropicalAsc - ayanamsa + 360) % 360;
     lagnaSiderealNorm = ((lagnaSidereal % 360) + 360) % 360;
 
-    const lagnaIndex = Math.floor(lagnaSiderealNorm / 30);
+    lagnaIndex = Math.floor(lagnaSiderealNorm / 30);
     lagnaDegree = Math.round((lagnaSiderealNorm % 30) * 100) / 100;
     const lagnaMeta = RASHIS[lagnaIndex] || RASHIS[0];
     lagnaStr = `${lagnaMeta.name} (${lagnaMeta.english})`;
@@ -181,20 +182,144 @@ async function calculateVedicBirthChart(userData) {
   const suryaRashiStr = `${suryaMeta.name} (${suryaMeta.english})`;
   const chandraRashiStr = `${chandraMeta.name} (${chandraMeta.english})`;
 
+  // 11. Calculate Sidereal Longitudes & House Placements for all 9 Navagrahas
+  const baseHouseIndex = lagnaIndex !== null ? lagnaIndex : suryaIndex;
+  const astronomyTimeNext = Astronomy.MakeTime(new Date(utcDate.getTime() + 3600000));
+
+  const planetaryBodies = [
+    { key: 'Sun', name: 'Surya', code: 'Su', body: Astronomy.Body.Sun, longitude: sunSidereal, rIndex: suryaIndex },
+    { key: 'Moon', name: 'Chandra', code: 'Mo', body: Astronomy.Body.Moon, longitude: moonSidereal, rIndex: chandraIndex },
+    { key: 'Mars', name: 'Mangal', code: 'Ma', body: Astronomy.Body.Mars },
+    { key: 'Mercury', name: 'Budh', code: 'Me', body: Astronomy.Body.Mercury },
+    { key: 'Jupiter', name: 'Guru', code: 'Ju', body: Astronomy.Body.Jupiter },
+    { key: 'Venus', name: 'Shukra', code: 'Ve', body: Astronomy.Body.Venus },
+    { key: 'Saturn', name: 'Shani', code: 'Sa', body: Astronomy.Body.Saturn },
+  ];
+
+  const planets = planetaryBodies.map(p => {
+    let sidereal = p.longitude;
+    let rIndex = p.rIndex;
+    let isRetrograde = false;
+
+    if (sidereal === undefined) {
+      const geo1 = Astronomy.GeoVector(p.body, astronomyTime, true);
+      const tropical1 = Astronomy.Ecliptic(geo1).elon;
+      sidereal = (tropical1 - ayanamsa + 360) % 360;
+      rIndex = Math.floor(sidereal / 30);
+
+      const geo2 = Astronomy.GeoVector(p.body, astronomyTimeNext, true);
+      const tropical2 = Astronomy.Ecliptic(geo2).elon;
+      const diff = (tropical2 - tropical1 + 360) % 360;
+      isRetrograde = diff > 180;
+    } else {
+      const geo1 = Astronomy.GeoVector(p.body, astronomyTime, true);
+      const geo2 = Astronomy.GeoVector(p.body, astronomyTimeNext, true);
+      const diff = (Astronomy.Ecliptic(geo2).elon - Astronomy.Ecliptic(geo1).elon + 360) % 360;
+      isRetrograde = diff > 180;
+    }
+
+    const houseNum = ((rIndex - baseHouseIndex + 12) % 12) + 1;
+    const degWithinSign = sidereal % 30;
+    const degInt = Math.floor(degWithinSign);
+    const minInt = Math.floor((degWithinSign % 1) * 60);
+    const degreeFormatted = `${degInt}° ${minInt < 10 ? '0' : ''}${minInt}'`;
+
+    const nakIdx = Math.floor(sidereal / nakshatraSpan) % 27;
+    const nakRem = sidereal % nakshatraSpan;
+    const nakPada = Math.floor(nakRem / padaSpan) + 1;
+
+    const formattedCode = isRetrograde ? `${p.code}(R)` : p.code;
+
+    return {
+      name: p.key,
+      nameHindi: p.name,
+      code: p.code,
+      formattedCode,
+      isRetrograde,
+      longitude: Math.round(sidereal * 1000) / 1000,
+      rashiDegree: Math.round(degWithinSign * 100) / 100,
+      degreeFormatted,
+      rashiIndex: rIndex,
+      rashiName: RASHIS[rIndex].english,
+      rashiSanskrit: RASHIS[rIndex].name,
+      nakshatra: NAKSHATRAS[nakIdx],
+      nakshatraPada: nakPada,
+      house: houseNum
+    };
+  });
+
+  // Rahu & Ketu (Moon's Nodes) - Always Retrograde (R) in Vedic Astrology
+  const T = astronomyTime.ut / 36525.0;
+  const meanNodeTropical = (125.044522 - 1934.136261 * T + 0.0020708 * T * T + (T * T * T) / 450000.0) % 360;
+  const rahuTropical = (meanNodeTropical + 360) % 360;
+  const rahuSidereal = (rahuTropical - ayanamsa + 360) % 360;
+  const rahuRIndex = Math.floor(rahuSidereal / 30);
+  const rahuHouse = ((rahuRIndex - baseHouseIndex + 12) % 12) + 1;
+  const rahuDeg = rahuSidereal % 30;
+  const rahuNakIdx = Math.floor(rahuSidereal / nakshatraSpan) % 27;
+  const rahuNakRem = rahuSidereal % nakshatraSpan;
+  const rahuNakPada = Math.floor(rahuNakRem / padaSpan) + 1;
+
+  planets.push({
+    name: 'Rahu',
+    nameHindi: 'Rahu',
+    code: 'Ra',
+    formattedCode: 'Ra(R)',
+    isRetrograde: true,
+    longitude: Math.round(rahuSidereal * 1000) / 1000,
+    rashiDegree: Math.round(rahuDeg * 100) / 100,
+    degreeFormatted: `${Math.floor(rahuDeg)}° ${Math.floor((rahuDeg % 1) * 60)}'`,
+    rashiIndex: rahuRIndex,
+    rashiName: RASHIS[rahuRIndex].english,
+    rashiSanskrit: RASHIS[rahuRIndex].name,
+    nakshatra: NAKSHATRAS[rahuNakIdx],
+    nakshatraPada: rahuNakPada,
+    house: rahuHouse
+  });
+
+  const ketuSidereal = (rahuSidereal + 180) % 360;
+  const ketuRIndex = Math.floor(ketuSidereal / 30);
+  const ketuHouse = ((ketuRIndex - baseHouseIndex + 12) % 12) + 1;
+  const ketuDeg = ketuSidereal % 30;
+  const ketuNakIdx = Math.floor(ketuSidereal / nakshatraSpan) % 27;
+  const ketuNakRem = ketuSidereal % nakshatraSpan;
+  const ketuNakPada = Math.floor(ketuNakRem / padaSpan) + 1;
+
+  planets.push({
+    name: 'Ketu',
+    nameHindi: 'Ketu',
+    code: 'Ke',
+    formattedCode: 'Ke(R)',
+    isRetrograde: true,
+    longitude: Math.round(ketuSidereal * 1000) / 1000,
+    rashiDegree: Math.round(ketuDeg * 100) / 100,
+    degreeFormatted: `${Math.floor(ketuDeg)}° ${Math.floor((ketuDeg % 1) * 60)}'`,
+    rashiIndex: ketuRIndex,
+    rashiName: RASHIS[ketuRIndex].english,
+    rashiSanskrit: RASHIS[ketuRIndex].name,
+    nakshatra: NAKSHATRAS[ketuNakIdx],
+    nakshatraPada: ketuNakPada,
+    house: ketuHouse
+  });
+
   return {
     suryaRashi: suryaRashiStr,
     chandraRashi: chandraRashiStr,
+    suryaIndex,
+    chandraIndex,
     moonLongitude: Math.round(moonSidereal * 1000) / 1000,
     sunLongitude: Math.round(sunSidereal * 1000) / 1000,
     nakshatra: nakshatraName,
     nakshatraIndex,
     nakshatraPada,
     lagna: lagnaStr,
+    lagnaIndex,
     lagnaDegree,
     rashiSwami: chandraMeta.swami,
     tattva: chandraMeta.tattva,
     symbol: chandraMeta.symbol,
     primaryZodiacSign: chandraMeta.english, // Preferred Janma Rashi for Indian Astrology
+    planets,
     // Debug & Calculation Metadata
     calculationMeta: {
       location,

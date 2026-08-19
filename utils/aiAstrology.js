@@ -95,11 +95,14 @@ Mulank: ${mulank}, Bhagyank: ${bhagyank}, Namank: ${namank}`;
   return {
     suryaRashi: chart.suryaRashi,
     chandraRashi: chart.chandraRashi,
+    suryaIndex: chart.suryaIndex,
+    chandraIndex: chart.chandraIndex,
     moonLongitude: chart.moonLongitude,
     sunLongitude: chart.sunLongitude,
     nakshatra: chart.nakshatra,
     nakshatraPada: chart.nakshatraPada,
     lagna: chart.lagna,
+    lagnaIndex: chart.lagnaIndex,
     lagnaDegree: chart.lagnaDegree,
     rashiSwami: chart.rashiSwami,
     tattva: chart.tattva,
@@ -107,6 +110,7 @@ Mulank: ${mulank}, Bhagyank: ${bhagyank}, Namank: ${namank}`;
     mulank,
     bhagyank,
     namank,
+    planets: chart.planets,
     summaryText: llmResult?.summaryText ?? fallbackSummary
   };
 }
