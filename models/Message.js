@@ -12,4 +12,8 @@ const messageSchema = new mongoose.Schema({
   createdAt: { type: Date, default: Date.now }
 });
 
+messageSchema.index({ from: 1, to: 1, createdAt: 1 });
+messageSchema.index({ to: 1, from: 1, createdAt: 1 });
+messageSchema.index({ from: 1, to: 1, isRead: 1 });
+
 module.exports = mongoose.model('Message', messageSchema);

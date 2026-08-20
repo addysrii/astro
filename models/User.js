@@ -144,4 +144,8 @@ const userSchema = new mongoose.Schema({
   createdAt: { type: Date, default: Date.now }
 });
 
+userSchema.index({ gender: 1, isVerified: 1 });
+userSchema.index({ likes: 1 });
+userSchema.index({ blockedUsers: 1 });
+
 module.exports = mongoose.model('User', userSchema);

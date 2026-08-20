@@ -6,4 +6,7 @@ const matchSchema = new mongoose.Schema({
   createdAt: { type: Date, default: Date.now }
 });
 
+matchSchema.index({ users: 1 });
+matchSchema.index({ createdAt: -1 });
+
 module.exports = mongoose.model('Match', matchSchema);

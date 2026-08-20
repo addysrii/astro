@@ -6,7 +6,7 @@ const User = require('../models/User');
 const { protect } = require('../middleware/auth');
 const { createNotification } = require('../utils/notifications');
 
-// Send message
+// Send message (ultra-low-latency dispatch)
 router.post('/', protect, asyncHandler(async (req, res) => {
   const { to, text } = req.body;
   if (!to || !text) {
@@ -14,8 +14,11 @@ router.post('/', protect, asyncHandler(async (req, res) => {
     throw new Error('Missing to or text');
   }
 
-  const currentUser = await User.findById(req.user._id);
-  const targetUser = await User.findById(to);
+  // Parallel user lookups for speed
+  const [currentUser, targetUser] = await Promise.all([
+    User.findById(req.user._id).select('name blockedUsers pushToken'),
+    User.findById(to).select('name blockedUsers pushToken')
+  ]);
 
   if (!targetUser) {
     res.status(404);
@@ -32,27 +35,27 @@ router.post('/', protect, asyncHandler(async (req, res) => {
 
   const message = await Message.create({ from: req.user._id, to, text });
 
-  // Send message push and in-app notification
+  // Instant Socket.io broadcast to recipient room and sender room
+  const io = req.app.get('io');
+  if (io) {
+    io.to(to.toString()).to(req.user._id.toString()).emit('new_message', message);
+  }
+
+  // Send HTTP response immediately
+  res.json(message);
+
+  // Background in-app and push notification dispatch (non-blocking)
   const isImageMsg = typeof text === 'string' && (text.startsWith('http://') || text.startsWith('https://') || text.includes('cloudinary.com'));
   const notificationBody = isImageMsg ? '📷 Sent a photo' : (text.length > 65 ? `${text.substring(0, 65)}...` : text);
 
-  await createNotification({
+  createNotification({
     recipient: to,
     sender: req.user._id,
     type: 'message',
     title: currentUser.name || 'New Message',
     body: notificationBody,
     data: { senderId: req.user._id.toString() }
-  });
-
-  // Broadcast via Socket.io
-  const io = req.app.get('io');
-  if (io) {
-    io.to(to.toString()).to(req.user._id.toString()).emit('new_message', message);
-    console.log(`[Socket] Broadcasted new_message from ${req.user._id} to ${to}`);
-  }
-
-  res.json(message);
+  }).catch(nErr => console.error('[Notification dispatch error]', nErr.message));
 }));
 
 // Get all messages (excluding blocked/blocking users)
