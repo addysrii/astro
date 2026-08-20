@@ -286,12 +286,52 @@ router.get('/likes-received', protect, asyncHandler(async (req, res) => {
   const blockedMeIds = blockedMe.map(u => u._id.toString());
   const allExcludedIds = [...new Set([...matchedUserIds.map(String), ...blockedIds, ...blockedMeIds, currentUser._id.toString()])];
 
-  // Exclude passed users if requested, or keep them if viewing all historical right-swipes
-  // Find all users who have liked currentUser
-  const likesReceived = await User.find({
+  const isMan = (g) => {
+    if (!g) return false;
+    const s = String(g).trim().toLowerCase();
+    return s === 'man' || s === 'men' || s === 'male' || s === 'trans man';
+  };
+  const isWoman = (g) => {
+    if (!g) return false;
+    const s = String(g).trim().toLowerCase();
+    return s === 'woman' || s === 'women' || s === 'female' || s === 'trans woman';
+  };
+  const isNonBinary = (g) => {
+    if (!g) return false;
+    const s = String(g).trim().toLowerCase();
+    return s.includes('non-binary') || s.includes('nonbinary') || s.includes('other');
+  };
+  const parsePreferences = (val) => {
+    if (!val) return { wantsWomen: false, wantsMen: false, wantsNonBinary: false, wantsEveryone: true };
+    const items = (Array.isArray(val) ? val : String(val).split(',')).map(s => s.trim().toLowerCase());
+    if (items.some(i => i === 'everyone' || i === 'open' || i === 'all')) {
+      return { wantsWomen: true, wantsMen: true, wantsNonBinary: true, wantsEveryone: true };
+    }
+    const wantsWomen = items.some(i => i === 'women' || i === 'woman' || i === 'female');
+    const wantsMen = items.some(i => i === 'men' || i === 'man' || i === 'male');
+    const wantsNonBinary = items.some(i => i.includes('non-binary') || i.includes('nonbinary') || i.includes('other'));
+    return { wantsWomen, wantsMen, wantsNonBinary, wantsEveryone: false };
+  };
+
+  const userPrefs = parsePreferences(currentUser.interestedIn);
+  let likesQuery = {
     likes: currentUser._id,
     _id: { $nin: allExcludedIds }
-  }).select('-password');
+  };
+
+  if (!userPrefs.wantsEveryone) {
+    let allowedGenders = [];
+    if (userPrefs.wantsWomen) allowedGenders.push('Woman', 'Women', 'Female', 'female', 'woman', 'Trans Woman');
+    if (userPrefs.wantsMen) allowedGenders.push('Man', 'Men', 'Male', 'male', 'man', 'Trans Man');
+    if (userPrefs.wantsNonBinary) allowedGenders.push('Non-binary', 'Non-binary people', 'Nonbinary', 'Other', 'Other (self-describe)');
+    if (allowedGenders.length > 0) {
+      likesQuery.gender = { $in: allowedGenders };
+    }
+  }
+
+  // Exclude passed users if requested, or keep them if viewing all historical right-swipes
+  // Find all users who have liked currentUser
+  const likesReceived = await User.find(likesQuery).select('-password');
 
   const maxRevealed = permissions.maxLikesRevealed;
 
@@ -359,7 +399,7 @@ router.get('/likes-received', protect, asyncHandler(async (req, res) => {
   });
 
   const formattedLikes = likesReceived.map((u, idx) => {
-    const isVisible = currentUser.isPremium || idx < maxRevealed;
+    const isVisible = idx < maxRevealed;
     const z1 = resolveUserZodiac(currentUser);
     const z2 = resolveUserZodiac(u);
     const kundali = calculateKundaliMatch(z1, z2);
