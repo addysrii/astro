@@ -187,7 +187,6 @@ router.post('/send-email-otp', asyncHandler(async (req, res) => {
   res.json({
     message: 'Verification code sent to your email',
     email: cleanEmail,
-    devOtp: otp,
   });
 }));
 
@@ -449,8 +448,7 @@ router.post('/send-otp', asyncHandler(async (req, res) => {
 
   res.json({
     success: true,
-    message: 'OTP sent successfully',
-    otp: process.env.NODE_ENV === 'production' ? undefined : otp
+    message: 'OTP sent successfully'
   });
 }));
 

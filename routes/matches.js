@@ -368,10 +368,11 @@ router.get('/recommendations', protect, asyncHandler(async (req, res) => {
   // Filter by Paid Filters: Mulank, Sign, Min Gunas
   if (mulank) {
     const targetMulank = parseInt(mulank, 10);
+    const { getMulank } = require('../utils/numerology');
     if (!isNaN(targetMulank)) {
       suggestions = suggestions.filter(s => {
-        const cMulank = s.user.mulank || s.user.vedicChart?.mulank;
-        return cMulank === targetMulank;
+        const cMulank = s.user.mulank || s.user.vedicChart?.mulank || (s.user.dob ? getMulank(s.user.dob) : null);
+        return Number(cMulank) === targetMulank;
       });
     }
   }
@@ -380,7 +381,7 @@ router.get('/recommendations', protect, asyncHandler(async (req, res) => {
   if (signFilter) {
     const targetSigns = signFilter.split(',').map(s => s.trim().toLowerCase());
     suggestions = suggestions.filter(s => {
-      const cSunSign = (s.user.zodiacSign || s.user.vedicChart?.suryaRashi || '').toLowerCase();
+      const cSunSign = (s.user.zodiacSign || s.user.vedicChart?.suryaRashi || (s.user.dob ? resolveUserZodiac(s.user) : '') || '').toLowerCase();
       const cMoonSign = (s.user.moonSign || s.user.vedicChart?.chandraRashi || '').toLowerCase();
       return targetSigns.some(ts => cSunSign.includes(ts) || cMoonSign.includes(ts) || ts.includes(cSunSign) || ts.includes(cMoonSign));
     });
