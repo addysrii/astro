@@ -263,32 +263,166 @@ router.put('/premium', protect, asyncHandler(async (req, res) => {
 
 router.get('/likes-received', protect, asyncHandler(async (req, res) => {
   const { getUserTierPermissions } = require('../utils/tierLimits');
-  const permissions = getUserTierPermissions(req.user);
+  const { getZodiacCompatibility } = require('../utils/astrology');
+  const { calculateKundaliMatch } = require('../utils/kundali');
+  const { calculateNumerologyMatch } = require('../utils/numerology');
 
-  // Query all users who have liked the current user but are not mutually matched yet
+  const currentUser = await User.findById(req.user._id);
+  if (!currentUser) {
+    res.status(401);
+    throw new Error('User not found');
+  }
+
+  const permissions = getUserTierPermissions(currentUser);
+
+  // Find all active mutual matches to exclude
   const Match = require('../models/Match');
-  const activeMatches = await Match.find({ users: req.user._id });
-  const matchedUserIds = activeMatches.map(m => m.users.find(u => u.toString() !== req.user._id.toString()));
+  const activeMatches = await Match.find({ users: currentUser._id });
+  const matchedUserIds = activeMatches.map(m => m.users.find(u => u && u.toString() !== currentUser._id.toString())).filter(Boolean);
 
+  // Exclude blocked users (both directions)
+  const blockedIds = (currentUser.blockedUsers || []).map(id => id.toString());
+  const blockedMe = await User.find({ blockedUsers: currentUser._id }).select('_id');
+  const blockedMeIds = blockedMe.map(u => u._id.toString());
+  const allExcludedIds = [...new Set([...matchedUserIds.map(String), ...blockedIds, ...blockedMeIds, currentUser._id.toString()])];
+
+  // Exclude passed users if requested, or keep them if viewing all historical right-swipes
+  // Find all users who have liked currentUser
   const likesReceived = await User.find({
-    likes: req.user._id,
-    _id: { $nin: [...matchedUserIds, req.user._id] }
-  }).select('name photos zodiacSign relationshipIntent profession height');
+    likes: currentUser._id,
+    _id: { $nin: allExcludedIds }
+  }).select('-password');
 
   const maxRevealed = permissions.maxLikesRevealed;
 
+  function resolveUserZodiac(u) {
+    if (u?.vedicChart?.chandraRashi) return u.vedicChart.chandraRashi;
+    if (u?.zodiacSign) return u.zodiacSign;
+    if (u?.dob) {
+      const d = new Date(u.dob);
+      if (!isNaN(d.getTime())) {
+        const m = d.getUTCMonth() + 1;
+        const day = d.getUTCDate();
+        if ((m === 3 && day >= 21) || (m === 4 && day <= 19)) return 'Aries';
+        if ((m === 4 && day >= 20) || (m === 5 && day <= 20)) return 'Taurus';
+        if ((m === 5 && day >= 21) || (m === 6 && day <= 20)) return 'Gemini';
+        if ((m === 6 && day >= 21) || (m === 7 && day <= 22)) return 'Cancer';
+        if ((m === 7 && day >= 23) || (m === 8 && day <= 22)) return 'Leo';
+        if ((m === 8 && day >= 23) || (m === 9 && day <= 22)) return 'Virgo';
+        if ((m === 9 && day >= 23) || (m === 10 && day <= 22)) return 'Libra';
+        if ((m === 10 && day >= 23) || (m === 11 && day <= 21)) return 'Scorpio';
+        if ((m === 11 && day >= 22) || (m === 12 && day <= 21)) return 'Sagittarius';
+        if ((m === 12 && day >= 22) || (m === 1 && day <= 19)) return 'Capricorn';
+        if ((m === 1 && day >= 20) || (m === 2 && day <= 18)) return 'Aquarius';
+        return 'Pisces';
+      }
+    }
+    return 'Leo';
+  }
+
+  function getDistanceKm(lat1, lon1, lat2, lon2) {
+    if (lat1 === undefined || lon1 === undefined || lat2 === undefined || lon2 === undefined) return null;
+    if (lat1 === null || lon1 === null || lat2 === null || lon2 === null) return null;
+    const R = 6371;
+    const dLat = (lat2 - lat1) * Math.PI / 180;
+    const dLon = (lon2 - lon1) * Math.PI / 180;
+    const a = 
+      Math.sin(dLat/2) * Math.sin(dLat/2) +
+      Math.cos(lat1 * Math.PI / 180) * Math.cos(lat2 * Math.PI / 180) * 
+      Math.sin(dLon/2) * Math.sin(dLon/2);
+    const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1-a));
+    return Math.round(R * c);
+  }
+
+  function getAge(dobString) {
+    if (!dobString) return 25;
+    const today = new Date();
+    const birthDate = new Date(dobString);
+    let age = today.getFullYear() - birthDate.getFullYear();
+    const m = today.getMonth() - birthDate.getMonth();
+    if (m < 0 || (m === 0 && today.getDate() < birthDate.getDate())) {
+      age--;
+    }
+    return age > 0 ? age : 25;
+  }
+
+  // Check recent superlike notifications to flag if admirer sent a superlike
+  const Notification = require('../models/Notification');
+  const superLikeNotifs = await Notification.find({
+    recipient: currentUser._id,
+    type: 'like',
+    'data.isSuperLike': true
+  }).select('sender data');
+  const superLikeSenderMap = new Map();
+  superLikeNotifs.forEach(n => {
+    if (n.sender) superLikeSenderMap.set(n.sender.toString(), n.data?.comment || true);
+  });
+
   const formattedLikes = likesReceived.map((u, idx) => {
-    const isVisible = idx < maxRevealed;
+    const isVisible = currentUser.isPremium || idx < maxRevealed;
+    const z1 = resolveUserZodiac(currentUser);
+    const z2 = resolveUserZodiac(u);
+    const kundali = calculateKundaliMatch(z1, z2);
+    const numerology = calculateNumerologyMatch(currentUser.dob, u.dob, currentUser.name, u.name);
+    const astroScore = getZodiacCompatibility(z1, z2);
+
+    let interestScore = 60;
+    if (currentUser.interests && u.interests && currentUser.interests.length > 0 && u.interests.length > 0) {
+      const shared = currentUser.interests.filter(i => u.interests.includes(i));
+      const totalUnique = new Set([...currentUser.interests, ...u.interests]).size;
+      interestScore = totalUnique > 0 ? Math.round((shared.length / totalUnique) * 100) : 60;
+    }
+
+    const totalScore = Math.min(99, Math.max(65, Math.round(
+      (kundali.percentage * 0.40) +
+      (numerology.score * 0.30) +
+      (astroScore * 0.20) +
+      (interestScore * 0.10)
+    )));
+
+    const realDist = getDistanceKm(currentUser.latitude, currentUser.longitude, u.latitude, u.longitude);
+    const distanceKm = realDist !== null ? realDist : Math.round(3 + (parseInt(u._id.toString().substring(18, 24), 16) % 30));
+    const age = getAge(u.dob);
+    const isSuperLike = superLikeSenderMap.has(u._id.toString());
+    const superLikeComment = isSuperLike && typeof superLikeSenderMap.get(u._id.toString()) === 'string' ? superLikeSenderMap.get(u._id.toString()) : '';
+
     return {
       _id: u._id,
       id: u._id,
-      name: isVisible ? u.name : `Secret Admirer ${idx + 1}`,
-      photos: isVisible ? u.photos : [],
-      photo: isVisible ? (u.photos?.[0] || null) : null,
-      zodiacSign: isVisible ? u.zodiacSign : '✦',
-      relationshipIntent: isVisible ? u.relationshipIntent : 'Liked your profile',
-      profession: isVisible ? u.profession : null,
-      height: isVisible ? u.height : null,
+      name: isVisible ? (u.name || 'Admirer') : `Secret Admirer #${idx + 1}`,
+      age: isVisible ? age : null,
+      dob: isVisible ? u.dob : null,
+      gender: isVisible ? u.gender : null,
+      photos: isVisible ? (u.photos && u.photos.length > 0 ? u.photos : []) : (u.photos?.[0] ? [u.photos[0]] : []),
+      photo: u.photos?.[0] || null,
+      bio: isVisible ? (u.bio || '') : 'Liked your profile! Upgrade to reveal their full profile.',
+      location: isVisible ? (u.location || 'Nearby') : 'Nearby',
+      distanceKm,
+      zodiacSign: isVisible ? (u.zodiacSign || z2) : 'Aura',
+      moonSign: isVisible ? (u.moonSign || (u.vedicChart && u.vedicChart.chandraRashi) || '') : '',
+      relationshipIntent: isVisible ? (u.relationshipIntent || 'Looking for a connection') : 'Liked your profile',
+      profession: isVisible ? (u.profession || '') : '',
+      education: isVisible ? (u.education || '') : '',
+      height: isVisible ? (u.height || '') : '',
+      interests: isVisible ? (u.interests || []) : [],
+      prompts: isVisible ? (u.prompts || []) : [],
+      religion: isVisible ? (u.religion || '') : '',
+      drink: isVisible ? (u.drink || '') : '',
+      smoke: isVisible ? (u.smoke || '') : '',
+      workout: isVisible ? (u.workout || '') : '',
+      kids: isVisible ? (u.kids || '') : '',
+      isVerified: Boolean(u.isVerified || (u.safetyVerification && u.safetyVerification.selfieVerified)),
+      score: totalScore,
+      gunasMatched: kundali.gunasMatched,
+      maxGunas: 36,
+      badges: [
+        `Kundali ${kundali.gunasMatched}/36 Gunas`,
+        kundali.gunasMatched >= 24 ? 'Uttam Guna Match' : 'Ashtakoot Sync',
+        `Life Path ${numerology.bhagyank1} & ${numerology.bhagyank2}`
+      ],
+      whyText: `Kundali Match: ${kundali.gunasMatched}/36 Gunas. Life Path ${numerology.bhagyank1} & ${numerology.bhagyank2} creates a strong cosmic pull between you two.`,
+      isSuperLike,
+      superLikeComment,
       isLocked: !isVisible,
       tierRequired: 'Premium'
     };

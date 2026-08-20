@@ -183,14 +183,15 @@ router.get('/recommendations', protect, asyncHandler(async (req, res) => {
       targetGenders.push('Man', 'Men', 'Male', 'male', 'man', 'Trans Man');
     }
     if (userInterestedIn.includes('non-binary') || userInterestedIn.includes('nb') || userInterestedIn.includes('other')) {
-      targetGenders.push('Non-binary', 'Non-binary people', 'Nonbinary', 'Other');
+      targetGenders.push('Non-binary', 'Non-binary people', 'Nonbinary', 'Other', 'Other (self-describe)');
     }
   } else if (!userInterestedIn) {
+    // Infer preferences from gender & sexual orientation
     if (userGender.includes('man') || userGender.includes('male')) {
       if (userOrientations.some(o => o.includes('gay'))) {
         targetGenders = ['Man', 'Men', 'Male', 'male', 'man', 'Trans Man'];
       } else if (userOrientations.some(o => o.includes('bisexual') || o.includes('pansexual'))) {
-        targetGenders = ['Woman', 'Women', 'Female', 'female', 'woman', 'Man', 'Men', 'Male', 'male', 'man', 'Non-binary'];
+        targetGenders = ['Woman', 'Women', 'Female', 'female', 'woman', 'Man', 'Men', 'Male', 'male', 'man', 'Non-binary', 'Other'];
       } else {
         targetGenders = ['Woman', 'Women', 'Female', 'female', 'woman', 'Trans Woman'];
       }
@@ -198,7 +199,7 @@ router.get('/recommendations', protect, asyncHandler(async (req, res) => {
       if (userOrientations.some(o => o.includes('lesbian'))) {
         targetGenders = ['Woman', 'Women', 'Female', 'female', 'woman', 'Trans Woman'];
       } else if (userOrientations.some(o => o.includes('bisexual') || o.includes('pansexual'))) {
-        targetGenders = ['Woman', 'Women', 'Female', 'female', 'woman', 'Man', 'Men', 'Male', 'male', 'man', 'Non-binary'];
+        targetGenders = ['Woman', 'Women', 'Female', 'female', 'woman', 'Man', 'Men', 'Male', 'male', 'man', 'Non-binary', 'Other'];
       } else {
         targetGenders = ['Man', 'Men', 'Male', 'male', 'man', 'Trans Man'];
       }
@@ -216,6 +217,9 @@ router.get('/recommendations', protect, asyncHandler(async (req, res) => {
 
   // Filter candidates for MUTUAL SEXUAL ORIENTATION & GENDER PREFERENCE ALIGNMENT:
   candidates = candidates.filter(candidate => {
+    // Require candidate to have a valid gender set
+    if (!candidate.gender) return false;
+
     const candidateGender = (candidate.gender || '').toLowerCase();
     const candidateOrientations = (Array.isArray(candidate.sexualOrientation) ? candidate.sexualOrientation : [candidate.sexualOrientation || 'Straight']).map(o => String(o).toLowerCase());
     const candidateInterestedIn = (candidate.interestedIn || '').toLowerCase();
@@ -230,8 +234,8 @@ router.get('/recommendations', protect, asyncHandler(async (req, res) => {
         if (!candidateInterestedIn.includes('women') && !candidateInterestedIn.includes('woman') && !candidateInterestedIn.includes('female')) {
           return false;
         }
-      } else if (userGender.includes('non-binary')) {
-        if (!candidateInterestedIn.includes('non-binary') && !candidateInterestedIn.includes('everyone')) {
+      } else if (userGender.includes('non-binary') || userGender.includes('other')) {
+        if (!candidateInterestedIn.includes('non-binary') && !candidateInterestedIn.includes('other')) {
           return false;
         }
       }

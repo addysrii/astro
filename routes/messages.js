@@ -105,7 +105,8 @@ router.get('/thread/:userId', protect, asyncHandler(async (req, res) => {
     $or: [
       { from: req.user._id, to: userId },
       { from: userId, to: req.user._id }
-    ]
+    ],
+    deletedFor: { $ne: req.user._id }  // exclude messages deleted for this user
   }).sort('createdAt');
 
   // If read receipts are disabled by either user, mask isRead as false for messages sent by req.user._id
@@ -210,6 +211,105 @@ router.post('/date-planner', protect, asyncHandler(async (req, res) => {
   const targetUser = targetUserId ? await User.findById(targetUserId) : null;
   const datePlan = generateDateIdeas(req.user, targetUser, location || 'City');
   res.json({ success: true, datePlan });
+}));
+
+// Edit a message — PUT /api/messages/:id
+router.put('/:id', protect, asyncHandler(async (req, res) => {
+  const { text } = req.body;
+
+  if (!text || !text.trim()) {
+    res.status(400);
+    throw new Error('Message text cannot be empty');
+  }
+
+  const message = await Message.findById(req.params.id);
+
+  if (!message) {
+    res.status(404);
+    throw new Error('Message not found');
+  }
+
+  // Only the original sender can edit
+  if (message.from.toString() !== req.user._id.toString()) {
+    res.status(403);
+    throw new Error('Not authorized to edit this message');
+  }
+
+  // Disallow editing image/URL messages
+  const isImageMsg =
+    message.text.startsWith('http://') ||
+    message.text.startsWith('https://') ||
+    message.text.includes('cloudinary.com');
+  if (isImageMsg) {
+    res.status(400);
+    throw new Error('Image messages cannot be edited');
+  }
+
+  message.text = text.trim();
+  message.isEdited = true;
+  message.editedAt = new Date();
+  await message.save();
+
+  // Broadcast to both users in real-time
+  const io = req.app.get('io');
+  if (io) {
+    const payload = {
+      _id: message._id.toString(),
+      text: message.text,
+      isEdited: true,
+      editedAt: message.editedAt
+    };
+    io.to(message.from.toString()).to(message.to.toString()).emit('message_edited', payload);
+  }
+
+  res.json(message);
+}));
+
+// Delete a message — DELETE /api/messages/:id
+// Body: { deleteType: 'forMe' | 'forEveryone' }
+router.delete('/:id', protect, asyncHandler(async (req, res) => {
+  const { deleteType } = req.body;
+
+  if (!deleteType || !['forMe', 'forEveryone'].includes(deleteType)) {
+    res.status(400);
+    throw new Error('deleteType must be forMe or forEveryone');
+  }
+
+  const message = await Message.findById(req.params.id);
+  if (!message) {
+    res.status(404);
+    throw new Error('Message not found');
+  }
+
+  const currentUserId = req.user._id.toString();
+
+  if (deleteType === 'forMe') {
+    // Soft delete — add current user to deletedFor if not already there
+    if (!message.deletedFor.some(id => id.toString() === currentUserId)) {
+      message.deletedFor.push(req.user._id);
+      await message.save();
+    }
+    return res.json({ success: true, deleteType: 'forMe', _id: message._id.toString() });
+  }
+
+  if (deleteType === 'forEveryone') {
+    // Only the original sender can delete for everyone
+    if (message.from.toString() !== currentUserId) {
+      res.status(403);
+      throw new Error('Only the sender can delete a message for everyone');
+    }
+    const msgId = message._id.toString();
+    const toUserId = message.to.toString();
+    await message.deleteOne();
+
+    // Broadcast real-time deletion to both users
+    const io = req.app.get('io');
+    if (io) {
+      io.to(currentUserId).to(toUserId).emit('message_deleted', { _id: msgId });
+    }
+
+    return res.json({ success: true, deleteType: 'forEveryone', _id: msgId });
+  }
 }));
 
 module.exports = router;

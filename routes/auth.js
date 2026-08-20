@@ -273,8 +273,15 @@ router.post('/login', asyncHandler(async (req, res) => {
 // Google OAuth / Sign In
 router.post('/google', asyncHandler(async (req, res) => {
   const { email, name, photo, googleId } = req.body;
-  const userEmail = email ? email.trim().toLowerCase() : `google_${googleId || Date.now()}@aura.app`;
-  
+
+  // Require a real email — reject synthetic/fake emails that come from fallback flows
+  if (!email || !email.trim() || email.includes('@aura.app') || email.includes('@gmail.com') && email.startsWith('user_')) {
+    res.status(400);
+    throw new Error('A valid Google account email is required. Sign-in failed.');
+  }
+
+  const userEmail = email.trim().toLowerCase();
+
   let user = await User.findOne({ email: userEmail });
   if (!user) {
     user = await User.create({
