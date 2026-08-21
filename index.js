@@ -26,6 +26,8 @@ const io = new Server(server, {
 
 // Store io instance on app to use in routers
 app.set('io', io);
+const { setSocketIO } = require('./utils/notifications');
+setSocketIO(io);
 
 io.on('connection', (socket) => {
   console.log(`[Socket] Client connected: ${socket.id}`);

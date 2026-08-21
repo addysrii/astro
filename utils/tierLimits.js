@@ -1,9 +1,9 @@
 const TIER_LIMITS = {
   Free: {
     tierName: 'Basic',
-    dailySwipes: 10,
-    superLikesPerWeek: 1,
-    rewindsPerDay: 0,
+    dailySwipes: 20,
+    superLikesPerWeek: 3,
+    rewindsPerDay: 5,
     maxLikesRevealed: 5,
     hasIncognito: false,
     hasWeeklyBoost: false,
@@ -73,10 +73,10 @@ function getUserTierPermissions(user) {
 
   const rawTier = (user.tier || user.planSelected || '').split('·')[0].trim();
 
-  if (rawTier.includes('Black')) return TIER_LIMITS.Black;
-  if (rawTier.includes('Platinum')) return TIER_LIMITS.Platinum;
-  if (rawTier.includes('Elite')) return TIER_LIMITS.Elite;
-  if (rawTier.includes('Premium')) return TIER_LIMITS.Premium;
+  if (rawTier.includes('Black') || rawTier.includes('Unlimited') || rawTier.includes('1399')) return TIER_LIMITS.Black;
+  if (rawTier.includes('Platinum') || rawTier.includes('Max') || rawTier.includes('999')) return TIER_LIMITS.Platinum;
+  if (rawTier.includes('Elite') || rawTier.includes('Pro') || rawTier.includes('499')) return TIER_LIMITS.Elite;
+  if (rawTier.includes('Premium') || rawTier.includes('Starter') || rawTier.includes('299')) return TIER_LIMITS.Premium;
 
   return TIER_LIMITS.Premium;
 }

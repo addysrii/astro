@@ -19,11 +19,14 @@ const userSchema = new mongoose.Schema({
   bio: { type: String },
   photos: [{ type: String }],
   relationshipIntent: { type: String },
+  relationshipGoals: { type: String },
   communicationStyle: { type: String },
   interests: [{ type: String }],
   prompts: [{
     question: { type: String },
-    answer: { type: String }
+    answer: { type: String },
+    q: { type: String },
+    a: { type: String }
   }],
   zodiacSign: { type: String },
   moonSign: { type: String },

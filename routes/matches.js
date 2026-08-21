@@ -159,13 +159,18 @@ router.get('/recommendations', protect, asyncHandler(async (req, res) => {
   const blockedMe = await User.find({ blockedUsers: currentUser._id }).select('_id');
   const blockedMeIds = blockedMe.map(u => u._id);
 
-  // IDs to always exclude (already swiped = likes + passes, blocked, self)
+  // Find users who are already matched with current user (mutual matches)
+  const existingMatches = await Match.find({ users: currentUser._id }).select('users');
+  const matchedUserIds = existingMatches.flatMap(m => (m.users || []).filter(u => u.toString() !== currentUser._id.toString()));
+
+  // IDs to always exclude (already swiped = likes + passes, blocked, matched, self)
   const alwaysExcludeIds = [
     currentUser._id, 
     ...(currentUser.likes || []), 
     ...(currentUser.passes || []),
     ...(currentUser.blockedUsers || []),
-    ...blockedMeIds
+    ...blockedMeIds,
+    ...matchedUserIds
   ];
   
   // Helper functions for precise gender classification
@@ -419,10 +424,10 @@ router.post('/like', protect, asyncHandler(async (req, res) => {
 
   const permissions = getUserTierPermissions(currentUser);
 
-  // Check 24-hour daily swipe limit for Free plan
+  // Check calendar-day daily swipe limit
   const now = new Date();
   const lastReset = currentUser.lastLikeResetDate ? new Date(currentUser.lastLikeResetDate) : new Date(0);
-  const isDifferentDay = (now - lastReset) > (24 * 60 * 60 * 1000);
+  const isDifferentDay = now.toDateString() !== lastReset.toDateString() || (now - lastReset) >= (24 * 60 * 60 * 1000);
 
   if (isDifferentDay) {
     currentUser.dailyLikesCount = 0;
@@ -469,34 +474,35 @@ router.post('/like', protect, asyncHandler(async (req, res) => {
         score: analysis.score
       });
 
-      // Send cosmic match notifications to both users
-      await createNotification({
+      // Send cosmic match notifications asynchronously
+      createNotification({
         recipient: targetUserId,
         sender: currentUser._id,
         type: 'match',
         title: "It's a Cosmic Match!",
         body: `The stars aligned between you and ${currentUser.name || 'someone'}. Connect now!`,
         data: { matchId: match._id.toString() }
-      });
-      await createNotification({
+      }).catch(e => console.error('[Notif error]:', e.message));
+
+      createNotification({
         recipient: currentUser._id,
         sender: targetUserId,
         type: 'match',
         title: "It's a Cosmic Match!",
         body: `The stars aligned between you and ${targetUser.name || 'someone'}. Connect now!`,
         data: { matchId: match._id.toString() }
-      });
+      }).catch(e => console.error('[Notif error]:', e.message));
     }
   } else if (!wasLikedAlready) {
-    // Send alignment interest/like notification
-    await createNotification({
+    // Send alignment interest/like notification asynchronously
+    createNotification({
       recipient: targetUserId,
       sender: currentUser._id,
       type: 'like',
       title: 'Someone Liked Your Profile!',
       body: `Someone liked your profile! Upgrade to Premium to see who liked you`,
       data: { likerId: currentUser._id.toString() }
-    });
+    }).catch(e => console.error('[Notif error]:', e.message));
   }
 
   const isAlreadyMatched = isMutual && !isNewMatchCreated;
@@ -533,7 +539,7 @@ router.post('/superlike', protect, asyncHandler(async (req, res) => {
   // Check 7-day weekly superlike limit
   const now = new Date();
   const lastReset = currentUser.lastSuperLikeResetDate ? new Date(currentUser.lastSuperLikeResetDate) : new Date(0);
-  const isDifferentWeek = (now - lastReset) > (7 * 24 * 60 * 60 * 1000);
+  const isDifferentWeek = (now - lastReset) >= (7 * 24 * 60 * 60 * 1000) || !currentUser.lastSuperLikeResetDate;
 
   if (isDifferentWeek) {
     currentUser.weeklySuperLikesCount = 0;
@@ -596,33 +602,34 @@ router.post('/superlike', protect, asyncHandler(async (req, res) => {
         } catch (mErr) {}
       }
 
-      await createNotification({
+      createNotification({
         recipient: targetUserId,
         sender: currentUser._id,
         type: 'match',
         title: "⭐ It's a Cosmic Super Match!",
         body: `${currentUser.name || 'Someone'} Super Liked your profile: "${comment || 'Stars aligned!'}"`,
         data: { matchId: match._id.toString() }
-      });
-      await createNotification({
+      }).catch(e => console.error('[Notif error]:', e.message));
+
+      createNotification({
         recipient: currentUser._id,
         sender: targetUserId,
         type: 'match',
         title: "⭐ It's a Cosmic Match!",
         body: `You and ${targetUser.name || 'someone'} matched via Super Like!`,
         data: { matchId: match._id.toString() }
-      });
+      }).catch(e => console.error('[Notif error]:', e.message));
     }
   } else if (!wasLikedAlready) {
-    // Send high-priority Super Like notification
-    await createNotification({
+    // Send high-priority Super Like notification asynchronously
+    createNotification({
       recipient: targetUserId,
       sender: currentUser._id,
       type: 'like',
       title: '⭐ Super Like Received!',
       body: comment ? `${currentUser.name || 'Someone'} commented on your profile: "${comment}"` : `${currentUser.name || 'Someone'} Super Liked your profile!`,
       data: { likerId: currentUser._id.toString(), isSuperLike: true, comment }
-    });
+    }).catch(e => console.error('[Notif error]:', e.message));
   }
 
   res.json({
@@ -651,7 +658,7 @@ router.post('/rewind', protect, asyncHandler(async (req, res) => {
 
   const now = new Date();
   const lastReset = currentUser.lastRewindResetDate ? new Date(currentUser.lastRewindResetDate) : new Date(0);
-  const isDifferentDay = (now - lastReset) > (24 * 60 * 60 * 1000);
+  const isDifferentDay = now.toDateString() !== lastReset.toDateString() || (now - lastReset) >= (24 * 60 * 60 * 1000);
 
   if (isDifferentDay) {
     currentUser.dailyRewindsCount = 0;
@@ -673,12 +680,77 @@ router.post('/rewind', protect, asyncHandler(async (req, res) => {
     });
   }
 
-  // Remove the most recently passed user from passes array
-  const lastPassedUserId = currentUser.passes.pop();
+  // Helper functions for rewind gender verification
+  const isMan = (g) => {
+    if (!g) return false;
+    const s = String(g).trim().toLowerCase();
+    return s === 'man' || s === 'men' || s === 'male' || s === 'trans man';
+  };
+  const isWoman = (g) => {
+    if (!g) return false;
+    const s = String(g).trim().toLowerCase();
+    return s === 'woman' || s === 'women' || s === 'female' || s === 'trans woman';
+  };
+  const isNonBinary = (g) => {
+    if (!g) return false;
+    const s = String(g).trim().toLowerCase();
+    return s.includes('non-binary') || s.includes('nonbinary') || s.includes('other');
+  };
+
+  const parsePreferences = (val) => {
+    if (!val) return { wantsWomen: false, wantsMen: false, wantsNonBinary: false, wantsEveryone: true };
+    const items = (Array.isArray(val) ? val : String(val).split(',')).map(s => s.trim().toLowerCase());
+    if (items.some(i => i === 'everyone' || i === 'open' || i === 'all')) {
+      return { wantsWomen: true, wantsMen: true, wantsNonBinary: true, wantsEveryone: true };
+    }
+    const wantsWomen = items.some(i => i === 'women' || i === 'woman' || i === 'female');
+    const wantsMen = items.some(i => i === 'men' || i === 'man' || i === 'male');
+    const wantsNonBinary = items.some(i => i.includes('non-binary') || i.includes('nonbinary') || i.includes('other'));
+    return { wantsWomen, wantsMen, wantsNonBinary, wantsEveryone: false };
+  };
+
+  const currentUserPrefs = parsePreferences(currentUser.interestedIn);
+  let foundIndex = -1;
+  let restoredUser = null;
+
+  // Search backwards in passes for the most recent profile matching user's active gender preferences
+  for (let i = currentUser.passes.length - 1; i >= 0; i--) {
+    const candidateId = currentUser.passes[i];
+    if (!candidateId) continue;
+    const candidate = await User.findById(candidateId).select('-password');
+    if (!candidate) continue;
+
+    const candGender = candidate.gender || '';
+    const genderMatches = currentUserPrefs.wantsEveryone ||
+      (!currentUser.interestedIn) ||
+      (currentUserPrefs.wantsWomen && isWoman(candGender)) ||
+      (currentUserPrefs.wantsMen && isMan(candGender)) ||
+      (currentUserPrefs.wantsNonBinary && isNonBinary(candGender));
+
+    if (genderMatches) {
+      foundIndex = i;
+      restoredUser = candidate;
+      break;
+    }
+  }
+
+  // If no gender match found, fallback to the very last passed user
+  if (foundIndex === -1 && currentUser.passes.length > 0) {
+    foundIndex = currentUser.passes.length - 1;
+    restoredUser = await User.findById(currentUser.passes[foundIndex]).select('-password');
+  }
+
+  if (foundIndex === -1 || !restoredUser) {
+    return res.status(400).json({
+      success: false,
+      message: 'No passed profiles to rewind'
+    });
+  }
+
+  // Remove the restored candidate from passes array
+  currentUser.passes.splice(foundIndex, 1);
   currentUser.dailyRewindsCount = (currentUser.dailyRewindsCount || 0) + 1;
   await currentUser.save();
-
-  const restoredUser = await User.findById(lastPassedUserId).select('-password');
 
   res.json({
     success: true,
@@ -722,7 +794,7 @@ router.post('/pass', protect, asyncHandler(async (req, res) => {
     await currentUser.save();
   }
 
-  res.json({ success: true });
+  res.json({ success: true, passCount: currentUser.passes.length });
 }));
 
 // POST /api/matches/ai-kundali-sync - Compute Deterministic Ashtakoot 36 Guna Milan + LLM explanation

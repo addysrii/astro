@@ -5,8 +5,49 @@ const User = require('../models/User');
 const { protect } = require('../middleware/auth');
 const { getZodiacSign } = require('../utils/astrology');
 
+const { getUserTierPermissions } = require('../utils/tierLimits');
+
 router.get('/me', protect, asyncHandler(async (req, res) => {
-  res.json(req.user);
+  const user = await User.findById(req.user._id).select('-password');
+  if (!user) {
+    res.status(404);
+    throw new Error('User not found');
+  }
+
+  const now = new Date();
+
+  // 1. Check daily like reset
+  const lastLikeReset = user.lastLikeResetDate ? new Date(user.lastLikeResetDate) : new Date(0);
+  if (now.toDateString() !== lastLikeReset.toDateString() || (now - lastLikeReset) >= (24 * 60 * 60 * 1000)) {
+    user.dailyLikesCount = 0;
+    user.lastLikeResetDate = now;
+  }
+
+  // 2. Check weekly super like reset
+  const lastSuperLikeReset = user.lastSuperLikeResetDate ? new Date(user.lastSuperLikeResetDate) : new Date(0);
+  if ((now - lastSuperLikeReset) >= (7 * 24 * 60 * 60 * 1000) || !user.lastSuperLikeResetDate) {
+    user.weeklySuperLikesCount = 0;
+    user.lastSuperLikeResetDate = now;
+  }
+
+  // 3. Check daily rewind reset
+  const lastRewindReset = user.lastRewindResetDate ? new Date(user.lastRewindResetDate) : new Date(0);
+  if (now.toDateString() !== lastRewindReset.toDateString() || (now - lastRewindReset) >= (24 * 60 * 60 * 1000)) {
+    user.dailyRewindsCount = 0;
+    user.lastRewindResetDate = now;
+  }
+
+  if (user.isModified()) {
+    await user.save();
+  }
+
+  const permissions = getUserTierPermissions(user);
+  const userObj = user.toObject();
+  userObj.likesRemaining = permissions.dailySwipes === Infinity ? 'Unlimited' : Math.max(0, permissions.dailySwipes - user.dailyLikesCount);
+  userObj.superLikesRemaining = permissions.superLikesPerWeek === Infinity ? 'Unlimited' : Math.max(0, permissions.superLikesPerWeek - user.weeklySuperLikesCount);
+  userObj.rewindsRemaining = permissions.rewindsPerDay === Infinity ? 'Unlimited' : Math.max(0, permissions.rewindsPerDay - user.dailyRewindsCount);
+
+  res.json(userObj);
 }));
 
 // Helper: check if a photo URL is a real CDN-hosted photo (not a local URI or placeholder)
@@ -72,6 +113,21 @@ router.put('/me', protect, asyncHandler(async (req, res) => {
         delete updates.photos;
       }
     }
+  }
+  // ── Prompt sanitization & normalization ──────────────────────────────────
+  if (Array.isArray(updates.prompts)) {
+    updates.prompts = updates.prompts
+      .filter(p => p && (p.question || p.q || p.answer || p.a))
+      .map(p => {
+        const q = (p.question || p.q || '').trim();
+        const a = (p.answer || p.a || '').trim();
+        return {
+          question: q,
+          answer: a,
+          q,
+          a
+        };
+      });
   }
   // ───────────────────────────────────────────────────────────────────────────
 
