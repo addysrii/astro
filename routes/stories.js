@@ -1,0 +1,209 @@
+const express = require('express');
+const router = express.Router();
+const asyncHandler = require('express-async-handler');
+const Story = require('../models/Story');
+const User = require('../models/User');
+const Match = require('../models/Match');
+const Message = require('../models/Message');
+const { protect } = require('../middleware/auth');
+const { createNotification } = require('../utils/notifications');
+
+// GET /api/stories - Get all active stories grouped by user
+router.get('/', protect, asyncHandler(async (req, res) => {
+  const currentUserId = req.user._id;
+  const now = new Date();
+
+  // Find all active matches for current user
+  const matches = await Match.find({ users: currentUserId }).select('users').lean();
+  const matchedUserIds = matches.flatMap(m => (m.users || []).filter(u => u.toString() !== currentUserId.toString()));
+
+  // Allowed users: current user + all matched users
+  const allowedUserIds = [currentUserId, ...matchedUserIds];
+
+  // Fetch all non-expired stories from these users (or public discoverable stories)
+  const stories = await Story.find({
+    expiresAt: { $gt: now }
+  })
+  .populate('user', 'name photos photo dob zodiacSign')
+  .sort({ createdAt: 1 })
+  .lean();
+
+  // Group stories by user
+  const userStoryMap = new Map();
+
+  stories.forEach(story => {
+    if (!story.user) return;
+    const storyUserId = story.user._id.toString();
+
+    // Check if the current user has viewed this specific story
+    const hasViewed = (story.viewers || []).some(
+      v => v.user && v.user.toString() === currentUserId.toString()
+    );
+
+    const storyItem = {
+      _id: story._id,
+      id: story._id,
+      mediaUrl: story.mediaUrl,
+      mediaType: story.mediaType || 'image',
+      caption: story.caption || '',
+      createdAt: story.createdAt,
+      expiresAt: story.expiresAt,
+      viewed: hasViewed,
+      viewersCount: (story.viewers || []).length
+    };
+
+    if (!userStoryMap.has(storyUserId)) {
+      userStoryMap.set(storyUserId, {
+        user: story.user,
+        userId: storyUserId,
+        isOwnStory: storyUserId === currentUserId.toString(),
+        stories: [storyItem],
+        hasUnseen: !hasViewed,
+        latestStoryAt: story.createdAt
+      });
+    } else {
+      const entry = userStoryMap.get(storyUserId);
+      entry.stories.push(storyItem);
+      if (!hasViewed) {
+        entry.hasUnseen = true;
+      }
+      if (new Date(story.createdAt) > new Date(entry.latestStoryAt)) {
+        entry.latestStoryAt = story.createdAt;
+      }
+    }
+  });
+
+  const storyGroups = Array.from(userStoryMap.values());
+
+  // Sort groups: own story first, then unseen stories (most recent first), then seen stories
+  storyGroups.sort((a, b) => {
+    if (a.isOwnStory) return -1;
+    if (b.isOwnStory) return 1;
+    if (a.hasUnseen && !b.hasUnseen) return -1;
+    if (!a.hasUnseen && b.hasUnseen) return 1;
+    return new Date(b.latestStoryAt) - new Date(a.latestStoryAt);
+  });
+
+  res.json(storyGroups);
+}));
+
+// POST /api/stories - Upload a new story
+router.post('/', protect, asyncHandler(async (req, res) => {
+  const { mediaUrl, mediaType = 'image', caption = '', textStyle = {} } = req.body;
+
+  if (!mediaUrl || typeof mediaUrl !== 'string' || mediaUrl.trim().length === 0) {
+    res.status(400);
+    throw new Error('Media URL is required to post a story');
+  }
+
+  const story = await Story.create({
+    user: req.user._id,
+    mediaUrl: mediaUrl.trim(),
+    mediaType,
+    caption: caption.trim(),
+    textStyle,
+    expiresAt: new Date(Date.now() + 24 * 60 * 60 * 1000)
+  });
+
+  const populated = await Story.findById(story._id).populate('user', 'name photos photo dob zodiacSign');
+
+  // Broadcast new_story socket event
+  const io = req.app.get('io');
+  if (io) {
+    io.emit('new_story', {
+      storyId: story._id,
+      userId: req.user._id,
+      userName: req.user.name
+    });
+  }
+
+  res.status(201).json(populated);
+}));
+
+// POST /api/stories/:id/view - Mark a story as viewed by current user
+router.post('/:id/view', protect, asyncHandler(async (req, res) => {
+  const story = await Story.findById(req.params.id);
+  if (!story) {
+    res.status(404);
+    throw new Error('Story not found');
+  }
+
+  const alreadyViewed = story.viewers.some(
+    v => v.user && v.user.toString() === req.user._id.toString()
+  );
+
+  if (!alreadyViewed && story.user.toString() !== req.user._id.toString()) {
+    story.viewers.push({
+      user: req.user._id,
+      viewedAt: new Date()
+    });
+    await story.save();
+  }
+
+  res.json({ success: true, viewersCount: story.viewers.length });
+}));
+
+// DELETE /api/stories/:id - Delete a story
+router.delete('/:id', protect, asyncHandler(async (req, res) => {
+  const story = await Story.findById(req.params.id);
+  if (!story) {
+    res.status(404);
+    throw new Error('Story not found');
+  }
+
+  if (story.user.toString() !== req.user._id.toString()) {
+    res.status(403);
+    throw new Error('You can only delete your own stories');
+  }
+
+  await story.deleteOne();
+  res.json({ success: true, message: 'Story deleted' });
+}));
+
+// POST /api/stories/:id/reply - Reply or react to a story directly into DM chat
+router.post('/:id/reply', protect, asyncHandler(async (req, res) => {
+  const { text } = req.body;
+  if (!text || text.trim().length === 0) {
+    res.status(400);
+    throw new Error('Reply text is required');
+  }
+
+  const story = await Story.findById(req.params.id).populate('user', 'name');
+  if (!story) {
+    res.status(404);
+    throw new Error('Story not found or expired');
+  }
+
+  const recipientId = story.user._id;
+  const replyMessageText = `Replied to story: ${text.trim()}`;
+
+  const message = await Message.create({
+    from: req.user._id,
+    to: recipientId,
+    text: replyMessageText,
+    createdAt: new Date()
+  });
+
+  const populatedMessage = await Message.findById(message._id)
+    .populate('from', 'name photos photo')
+    .populate('to', 'name photos photo');
+
+  // Socket notification
+  const io = req.app.get('io');
+  if (io) {
+    io.to(recipientId.toString()).emit('new_message', populatedMessage);
+  }
+
+  await createNotification({
+    recipient: recipientId,
+    sender: req.user._id,
+    type: 'message',
+    title: `${req.user.name || 'Someone'} replied to your story`,
+    message: replyMessageText,
+    data: { messageId: message._id, storyId: story._id }
+  });
+
+  res.status(201).json({ success: true, message: populatedMessage });
+}));
+
+module.exports = router;

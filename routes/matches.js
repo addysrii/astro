@@ -101,38 +101,45 @@ function computeCompatibility(user, candidate) {
 
 // GET active matches for the user
 router.get('/', protect, asyncHandler(async (req, res) => {
-  const currentUser = await User.findById(req.user._id);
-  const blockedIds = currentUser.blockedUsers ? currentUser.blockedUsers.map(id => id.toString()) : [];
+  const currentUserId = req.user._id;
+  const currentUser = await User.findById(currentUserId).select('blockedUsers').lean();
+  const blockedIds = currentUser?.blockedUsers ? currentUser.blockedUsers.map(id => id.toString()) : [];
   
   // Find users who have blocked current user
-  const blockedMe = await User.find({ blockedUsers: req.user._id }).select('_id');
+  const blockedMe = await User.find({ blockedUsers: currentUserId }).select('_id').lean();
   const blockedMeIds = blockedMe.map(u => u._id.toString());
   
-  const allBlockedIds = [...blockedIds, ...blockedMeIds];
+  const allBlockedIds = new Set([...blockedIds, ...blockedMeIds]);
 
-  const matches = await Match.find({ users: req.user._id }).populate('users', 'name photos dob bio zodiacSign location prompts');
+  const matches = await Match.find({ users: currentUserId })
+    .populate('users', 'name photos photo dob bio zodiacSign location prompts')
+    .sort({ createdAt: -1 })
+    .lean();
+
   const Message = require('../models/Message');
 
   const filteredMatches = matches.filter(match => {
-    const otherUser = (match.users || []).find(u => u && u._id && u._id.toString() !== req.user._id.toString());
+    const otherUser = (match.users || []).find(u => u && u._id && u._id.toString() !== currentUserId.toString());
     if (!otherUser) return false;
-    return !allBlockedIds.includes(otherUser._id.toString());
+    return !allBlockedIds.has(otherUser._id.toString());
   });
 
   const matchesWithMessages = await Promise.all(filteredMatches.map(async (match) => {
-    const otherUser = (match.users || []).find(u => u && u._id && u._id.toString() !== req.user._id.toString());
+    const otherUser = (match.users || []).find(u => u && u._id && u._id.toString() !== currentUserId.toString());
     let latestMessage = null;
     if (otherUser) {
       latestMessage = await Message.findOne({
         $or: [
-          { from: req.user._id, to: otherUser._id },
-          { from: otherUser._id, to: req.user._id }
+          { from: currentUserId, to: otherUser._id },
+          { from: otherUser._id, to: currentUserId }
         ]
-      }).sort({ createdAt: -1 });
+      })
+      .select('text from to isRead createdAt')
+      .sort({ createdAt: -1 })
+      .lean();
     }
-    const matchObj = match.toObject();
-    matchObj.latestMessage = latestMessage;
-    return matchObj;
+    match.latestMessage = latestMessage;
+    return match;
   }));
 
   matchesWithMessages.sort((a, b) => {
@@ -147,7 +154,7 @@ router.get('/', protect, asyncHandler(async (req, res) => {
 // GET candidate matches (recommendations)
 router.get('/recommendations', protect, asyncHandler(async (req, res) => {
   // Always fetch fresh from DB so likes/passes arrays are up-to-date
-  const currentUser = await User.findById(req.user._id);
+  const currentUser = await User.findById(req.user._id).lean();
   if (!currentUser) {
     res.status(401);
     throw new Error('User not found');
@@ -156,11 +163,11 @@ router.get('/recommendations', protect, asyncHandler(async (req, res) => {
   const { minScore, elements, minAge, maxAge, interests, maxDistance, heightMin, heightMax, mulank, sign, zodiacSign, minGunas } = req.query;
   
   // Find users who have blocked the current user
-  const blockedMe = await User.find({ blockedUsers: currentUser._id }).select('_id');
+  const blockedMe = await User.find({ blockedUsers: currentUser._id }).select('_id').lean();
   const blockedMeIds = blockedMe.map(u => u._id);
 
   // Find users who are already matched with current user (mutual matches)
-  const existingMatches = await Match.find({ users: currentUser._id }).select('users');
+  const existingMatches = await Match.find({ users: currentUser._id }).select('users').lean();
   const matchedUserIds = existingMatches.flatMap(m => (m.users || []).filter(u => u.toString() !== currentUser._id.toString()));
 
   // IDs to always exclude (already swiped = likes + passes, blocked, matched, self)
@@ -246,7 +253,10 @@ router.get('/recommendations', protect, asyncHandler(async (req, res) => {
     query.gender = { $in: targetGenders };
   }
 
-  let candidates = await User.find(query).select('-password');
+  let candidates = await User.find(query)
+    .select('name dob gender photos photo bio zodiacSign location prompts interests height sexualOrientation interestedIn isVerified score vedicChart latitude longitude')
+    .limit(60)
+    .lean();
 
   // Filter candidates for MUTUAL SEXUAL ORIENTATION & GENDER PREFERENCE ALIGNMENT:
   candidates = candidates.filter(candidate => {
@@ -447,11 +457,12 @@ router.post('/like', protect, asyncHandler(async (req, res) => {
   // Increment like counter
   currentUser.dailyLikesCount = (currentUser.dailyLikesCount || 0) + 1;
 
-  // Add to likes if not already liked
+  // Add to likes if not already liked and remove from passes
   let wasLikedAlready = (currentUser.likes || []).some(id => id.toString() === targetUserId.toString());
   if (!wasLikedAlready) {
     currentUser.likes.push(targetUserId);
   }
+  currentUser.passes = (currentUser.passes || []).filter(id => id && id.toString() !== targetUserId.toString());
   await currentUser.save();
 
   // Check if target user likes current user (mutual match)
@@ -563,6 +574,7 @@ router.post('/superlike', protect, asyncHandler(async (req, res) => {
   if (!wasLikedAlready) {
     currentUser.likes.push(targetUserId);
   }
+  currentUser.passes = (currentUser.passes || []).filter(id => id && id.toString() !== targetUserId.toString());
   await currentUser.save();
 
   // Check if target user already likes current user (mutual match)
@@ -713,12 +725,29 @@ router.post('/rewind', protect, asyncHandler(async (req, res) => {
   let foundIndex = -1;
   let restoredUser = null;
 
+  const likedIds = (currentUser.likes || []).map(id => id.toString());
+  const blockedIds = (currentUser.blockedUsers || []).map(id => id.toString());
+  const existingMatches = await Match.find({ users: currentUser._id }).select('users');
+  const matchedIds = existingMatches.flatMap(m => (m.users || []).filter(u => u.toString() !== currentUser._id.toString()).map(u => u.toString()));
+
   // Search backwards in passes for the most recent profile matching user's active gender preferences
+  // and ensure they are NOT already liked, blocked, or matched
   for (let i = currentUser.passes.length - 1; i >= 0; i--) {
     const candidateId = currentUser.passes[i];
     if (!candidateId) continue;
+    const candIdStr = candidateId.toString();
+
+    // If candidate is already liked, blocked, or matched, purge from passes and skip
+    if (likedIds.includes(candIdStr) || blockedIds.includes(candIdStr) || matchedIds.includes(candIdStr)) {
+      currentUser.passes.splice(i, 1);
+      continue;
+    }
+
     const candidate = await User.findById(candidateId).select('-password');
-    if (!candidate) continue;
+    if (!candidate) {
+      currentUser.passes.splice(i, 1);
+      continue;
+    }
 
     const candGender = candidate.gender || '';
     const genderMatches = currentUserPrefs.wantsEveryone ||
@@ -734,10 +763,25 @@ router.post('/rewind', protect, asyncHandler(async (req, res) => {
     }
   }
 
-  // If no gender match found, fallback to the very last passed user
+  // If no gender match found, check remaining passes
   if (foundIndex === -1 && currentUser.passes.length > 0) {
-    foundIndex = currentUser.passes.length - 1;
-    restoredUser = await User.findById(currentUser.passes[foundIndex]).select('-password');
+    for (let i = currentUser.passes.length - 1; i >= 0; i--) {
+      const candidateId = currentUser.passes[i];
+      if (!candidateId) continue;
+      const candIdStr = candidateId.toString();
+      if (likedIds.includes(candIdStr) || blockedIds.includes(candIdStr) || matchedIds.includes(candIdStr)) {
+        currentUser.passes.splice(i, 1);
+        continue;
+      }
+      const candidate = await User.findById(candidateId).select('-password');
+      if (candidate) {
+        foundIndex = i;
+        restoredUser = candidate;
+        break;
+      } else {
+        currentUser.passes.splice(i, 1);
+      }
+    }
   }
 
   if (foundIndex === -1 || !restoredUser) {

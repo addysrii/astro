@@ -8,7 +8,16 @@ const setSocketIO = (io) => {
 
 const createNotification = async ({ recipient, sender, type, title, body, data = {} }) => {
   try {
-    // 1. Save to Database
+    // 1. If this is a message notification from the same sender, delete/consolidate previous ones so only the newest notification exists
+    if (type === 'message' && sender && recipient) {
+      await Notification.deleteMany({
+        recipient,
+        sender,
+        type: 'message'
+      });
+    }
+
+    // Save newest notification to Database
     const notif = await Notification.create({
       recipient,
       sender,
@@ -20,8 +29,11 @@ const createNotification = async ({ recipient, sender, type, title, body, data =
     // 2. Emit real-time notification via Socket.io to recipient room immediately
     if (ioInstance && recipient) {
       try {
-        ioInstance.to(recipient.toString()).emit('notification', notif);
-        ioInstance.to(recipient.toString()).emit('new_notification', notif);
+        const populatedNotif = await Notification.findById(notif._id)
+          .populate('sender', 'name photos dob gender zodiacSign location');
+        const emitPayload = populatedNotif || notif;
+        ioInstance.to(recipient.toString()).emit('notification', emitPayload);
+        ioInstance.to(recipient.toString()).emit('new_notification', emitPayload);
         console.log(`[Socket Notification] Emitted live notification to user room ${recipient}`);
       } catch (sErr) {
         console.error('[Socket Notification Error]:', sErr.message);
@@ -31,13 +43,40 @@ const createNotification = async ({ recipient, sender, type, title, body, data =
     // 3. Trigger Push Notification via Expo Push Service asynchronously (non-blocking)
     User.findById(recipient).then(user => {
       if (user && user.pushToken) {
+        // Enforce user notification settings
+        if (type === 'message' && user.notifMessages === false) {
+          console.log(`[Push Service] User ${user.name} has disabled message notifications.`);
+          return;
+        }
+        if (type === 'match' && user.notifMatches === false) {
+          console.log(`[Push Service] User ${user.name} has disabled match notifications.`);
+          return;
+        }
+
         console.log(`[Push Service] Dispatching push notification to ${user.name}...`);
+        const senderTag = sender ? `chat_${sender.toString()}` : undefined;
+        let targetChannel = 'default';
+        if (type === 'message') targetChannel = 'chat-messages';
+        else if (type === 'match') targetChannel = 'cosmic-matches';
+        else if (type === 'like' || type === 'superlike') targetChannel = 'likes-alerts';
+        else if (type === 'marketing' || type === 'boost') targetChannel = 'marketing-campaigns';
+
         const message = {
           to: user.pushToken,
           sound: 'default',
           title,
           body,
-          data: { ...data, notificationId: notif._id.toString() }
+          priority: 'high',
+          channelId: targetChannel,
+          categoryId: targetChannel,
+          tag: senderTag,
+          _displayInForeground: true,
+          data: {
+            ...data,
+            senderId: sender ? sender.toString() : undefined,
+            tag: senderTag,
+            notificationId: notif._id.toString()
+          }
         };
 
         fetch('https://exp.host/--/api/v2/push/send', {

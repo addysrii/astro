@@ -323,7 +323,7 @@ router.get('/likes-received', protect, asyncHandler(async (req, res) => {
   const { calculateKundaliMatch } = require('../utils/kundali');
   const { calculateNumerologyMatch } = require('../utils/numerology');
 
-  const currentUser = await User.findById(req.user._id);
+  const currentUser = await User.findById(req.user._id).lean();
   if (!currentUser) {
     res.status(401);
     throw new Error('User not found');
@@ -333,30 +333,15 @@ router.get('/likes-received', protect, asyncHandler(async (req, res) => {
 
   // Find all active mutual matches to exclude
   const Match = require('../models/Match');
-  const activeMatches = await Match.find({ users: currentUser._id });
-  const matchedUserIds = activeMatches.map(m => m.users.find(u => u && u.toString() !== currentUser._id.toString())).filter(Boolean);
+  const activeMatches = await Match.find({ users: currentUser._id }).select('users').lean();
+  const matchedUserIds = activeMatches.map(m => (m.users || []).find(u => u && u.toString() !== currentUser._id.toString())).filter(Boolean);
 
   // Exclude blocked users (both directions)
   const blockedIds = (currentUser.blockedUsers || []).map(id => id.toString());
-  const blockedMe = await User.find({ blockedUsers: currentUser._id }).select('_id');
+  const blockedMe = await User.find({ blockedUsers: currentUser._id }).select('_id').lean();
   const blockedMeIds = blockedMe.map(u => u._id.toString());
   const allExcludedIds = [...new Set([...matchedUserIds.map(String), ...blockedIds, ...blockedMeIds, currentUser._id.toString()])];
 
-  const isMan = (g) => {
-    if (!g) return false;
-    const s = String(g).trim().toLowerCase();
-    return s === 'man' || s === 'men' || s === 'male' || s === 'trans man';
-  };
-  const isWoman = (g) => {
-    if (!g) return false;
-    const s = String(g).trim().toLowerCase();
-    return s === 'woman' || s === 'women' || s === 'female' || s === 'trans woman';
-  };
-  const isNonBinary = (g) => {
-    if (!g) return false;
-    const s = String(g).trim().toLowerCase();
-    return s.includes('non-binary') || s.includes('nonbinary') || s.includes('other');
-  };
   const parsePreferences = (val) => {
     if (!val) return { wantsWomen: false, wantsMen: false, wantsNonBinary: false, wantsEveryone: true };
     const items = (Array.isArray(val) ? val : String(val).split(',')).map(s => s.trim().toLowerCase());
@@ -385,9 +370,11 @@ router.get('/likes-received', protect, asyncHandler(async (req, res) => {
     }
   }
 
-  // Exclude passed users if requested, or keep them if viewing all historical right-swipes
   // Find all users who have liked currentUser
-  const likesReceived = await User.find(likesQuery).select('-password');
+  const likesReceived = await User.find(likesQuery)
+    .select('name dob gender photos photo bio zodiacSign location prompts interests height sexualOrientation interestedIn isVerified score vedicChart latitude longitude profession')
+    .limit(50)
+    .lean();
 
   const maxRevealed = permissions.maxLikesRevealed;
 
@@ -448,7 +435,7 @@ router.get('/likes-received', protect, asyncHandler(async (req, res) => {
     recipient: currentUser._id,
     type: 'like',
     'data.isSuperLike': true
-  }).select('sender data');
+  }).select('sender data').lean();
   const superLikeSenderMap = new Map();
   superLikeNotifs.forEach(n => {
     if (n.sender) superLikeSenderMap.set(n.sender.toString(), n.data?.comment || true);

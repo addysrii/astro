@@ -29,14 +29,36 @@ app.set('io', io);
 const { setSocketIO } = require('./utils/notifications');
 setSocketIO(io);
 
+// Real-time online presence tracker: userId -> Set of socketIds
+const onlineUsersMap = new Map();
+app.set('getOnlineUsers', () => Array.from(onlineUsersMap.keys()));
+
 io.on('connection', (socket) => {
   console.log(`[Socket] Client connected: ${socket.id}`);
 
   socket.on('join', (userId) => {
     if (userId) {
-      socket.join(userId.toString());
-      console.log(`[Socket] Client ${socket.id} joined room for user: ${userId}`);
+      const uIdStr = userId.toString();
+      socket.userId = uIdStr;
+      socket.join(uIdStr);
+
+      if (!onlineUsersMap.has(uIdStr)) {
+        onlineUsersMap.set(uIdStr, new Set());
+      }
+      onlineUsersMap.get(uIdStr).add(socket.id);
+
+      console.log(`[Socket] User ${uIdStr} is ONLINE (Active sockets: ${onlineUsersMap.get(uIdStr).size})`);
+
+      // Broadcast user online status
+      io.emit('user_status', { userId: uIdStr, status: 'online' });
+
+      // Send the currently active online user IDs to the joining socket
+      socket.emit('online_users_list', Array.from(onlineUsersMap.keys()));
     }
+  });
+
+  socket.on('get_online_users', () => {
+    socket.emit('online_users_list', Array.from(onlineUsersMap.keys()));
   });
 
   socket.on('typing', ({ from, to }) => {
@@ -53,8 +75,24 @@ io.on('connection', (socket) => {
 
   socket.on('disconnect', () => {
     console.log(`[Socket] Client disconnected: ${socket.id}`);
+    const uIdStr = socket.userId;
+    if (uIdStr && onlineUsersMap.has(uIdStr)) {
+      const socketsSet = onlineUsersMap.get(uIdStr);
+      socketsSet.delete(socket.id);
+      if (socketsSet.size === 0) {
+        onlineUsersMap.delete(uIdStr);
+        console.log(`[Socket] User ${uIdStr} is now OFFLINE`);
+        io.emit('user_status', {
+          userId: uIdStr,
+          status: 'offline',
+          lastActive: new Date().toISOString()
+        });
+      }
+    }
   });
 });
+
+const path = require('path');
 
 // Routes
 app.use('/api/auth', require('./routes/auth'));
@@ -64,6 +102,14 @@ app.use('/api/messages', require('./routes/messages'));
 app.use('/api/notifications', require('./routes/notifications'));
 app.use('/api/payments', require('./routes/payments'));
 app.use('/api/upload', require('./routes/upload'));
+app.use('/api/stories', require('./routes/stories'));
+app.use('/api/admin', require('./routes/admin'));
+
+// Serve Admin Dashboard Web App
+app.use('/admin', express.static(path.join(__dirname, 'public/admin')));
+app.get('/admin/*', (req, res) => {
+  res.sendFile(path.join(__dirname, 'public/admin/index.html'));
+});
 
 // Error handling middleware
 app.use((err, req, res, next) => {

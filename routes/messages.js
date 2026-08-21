@@ -16,8 +16,8 @@ router.post('/', protect, asyncHandler(async (req, res) => {
 
   // Parallel user lookups for speed
   const [currentUser, targetUser] = await Promise.all([
-    User.findById(req.user._id).select('name blockedUsers pushToken'),
-    User.findById(to).select('name blockedUsers pushToken')
+    User.findById(req.user._id).select('name photos photo blockedUsers pushToken'),
+    User.findById(to).select('name photos photo blockedUsers pushToken notifMessages')
   ]);
 
   if (!targetUser) {
@@ -35,27 +35,52 @@ router.post('/', protect, asyncHandler(async (req, res) => {
 
   const message = await Message.create({ from: req.user._id, to, text });
 
+  const senderPhoto = (currentUser.photos && currentUser.photos.length > 0)
+    ? currentUser.photos[0]
+    : (currentUser.photo || null);
+
   // Instant Socket.io broadcast to recipient room and sender room
   const io = req.app.get('io');
   if (io) {
-    io.to(to.toString()).to(req.user._id.toString()).emit('new_message', message);
+    const payload = {
+      _id: message._id,
+      id: message._id,
+      from: {
+        _id: req.user._id,
+        name: currentUser.name || 'Match',
+        photo: senderPhoto,
+        photos: currentUser.photos || []
+      },
+      to,
+      text,
+      isRead: false,
+      createdAt: message.createdAt
+    };
+    io.to(to.toString()).emit('new_message', payload);
+    io.to(req.user._id.toString()).emit('new_message', payload);
   }
 
   // Send HTTP response immediately
   res.json(message);
 
-  // Background in-app and push notification dispatch (non-blocking)
-  const isImageMsg = typeof text === 'string' && (text.startsWith('http://') || text.startsWith('https://') || text.includes('cloudinary.com'));
-  const notificationBody = isImageMsg ? '📷 Sent a photo' : (text.length > 65 ? `${text.substring(0, 65)}...` : text);
+  // Background in-app and push notification dispatch (only if recipient enabled message notifications)
+  if (targetUser.notifMessages !== false) {
+    const isImageMsg = typeof text === 'string' && (text.startsWith('http://') || text.startsWith('https://') || text.includes('cloudinary.com'));
+    const notificationBody = isImageMsg ? '📷 Sent a photo' : (text.length > 65 ? `${text.substring(0, 65)}...` : text);
 
-  createNotification({
-    recipient: to,
-    sender: req.user._id,
-    type: 'message',
-    title: currentUser.name || 'New Message',
-    body: notificationBody,
-    data: { senderId: req.user._id.toString() }
-  }).catch(nErr => console.error('[Notification dispatch error]', nErr.message));
+    createNotification({
+      recipient: to,
+      sender: req.user._id,
+      type: 'message',
+      title: currentUser.name || 'New Message',
+      body: notificationBody,
+      data: {
+        senderId: req.user._id.toString(),
+        senderPhoto: senderPhoto,
+        senderName: currentUser.name || 'New Message'
+      }
+    }).catch(nErr => console.error('[Notification dispatch error]', nErr.message));
+  }
 }));
 
 // Get all messages (excluding blocked/blocking users)

@@ -12,8 +12,12 @@ const notificationSchema = new mongoose.Schema({
   },
   type: {
     type: String,
-    enum: ['like', 'match', 'message', 'cosmic_update', 'system', 'payment', 'LIKE', 'MATCH', 'MESSAGE', 'SYSTEM', 'PAYMENT'],
+    enum: ['like', 'match', 'message', 'cosmic_update', 'system', 'payment', 'marketing', 'superlike', 'story', 'kundali', 'astrology', 'synastry', 'boost', 'nudge', 'LIKE', 'MATCH', 'MESSAGE', 'SYSTEM', 'PAYMENT'],
     required: true
+  },
+  data: {
+    type: mongoose.Schema.Types.Mixed,
+    default: {}
   },
   title: {
     type: String,
