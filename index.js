@@ -29,38 +29,13 @@ app.set('io', io);
 const { setSocketIO } = require('./utils/notifications');
 setSocketIO(io);
 
-// Real-time online presence tracker: userId -> Set of socketIds
-const onlineUsersMap = new Map();
-const disconnectTimeouts = new Map();
-app.set('getOnlineUsers', () => Array.from(onlineUsersMap.keys()));
-
 io.on('connection', (socket) => {
   socket.on('join', (userId) => {
     if (userId) {
       const uIdStr = userId.toString();
       socket.userId = uIdStr;
       socket.join(uIdStr);
-
-      if (disconnectTimeouts.has(uIdStr)) {
-        clearTimeout(disconnectTimeouts.get(uIdStr));
-        disconnectTimeouts.delete(uIdStr);
-      }
-
-      if (!onlineUsersMap.has(uIdStr)) {
-        onlineUsersMap.set(uIdStr, new Set());
-      }
-      onlineUsersMap.get(uIdStr).add(socket.id);
-
-      // Broadcast user online status immediately
-      io.emit('user_status', { userId: uIdStr, status: 'online' });
-
-      // Send the currently active online user IDs to the joining socket
-      socket.emit('online_users_list', Array.from(onlineUsersMap.keys()));
     }
-  });
-
-  socket.on('get_online_users', () => {
-    socket.emit('online_users_list', Array.from(onlineUsersMap.keys()));
   });
 
   socket.on('typing', ({ from, to }) => {
@@ -72,34 +47,6 @@ io.on('connection', (socket) => {
   socket.on('stop_typing', ({ from, to }) => {
     if (to) {
       socket.to(to.toString()).emit('stop_typing', { from });
-    }
-  });
-
-  socket.on('disconnect', () => {
-    const uIdStr = socket.userId;
-    if (uIdStr && onlineUsersMap.has(uIdStr)) {
-      const socketsSet = onlineUsersMap.get(uIdStr);
-      socketsSet.delete(socket.id);
-      if (socketsSet.size === 0) {
-        if (disconnectTimeouts.has(uIdStr)) {
-          clearTimeout(disconnectTimeouts.get(uIdStr));
-        }
-
-        // 12-second grace period for mobile app transitions & short packet renegotiations
-        const timeout = setTimeout(() => {
-          disconnectTimeouts.delete(uIdStr);
-          if (onlineUsersMap.has(uIdStr) && onlineUsersMap.get(uIdStr).size === 0) {
-            onlineUsersMap.delete(uIdStr);
-            io.emit('user_status', {
-              userId: uIdStr,
-              status: 'offline',
-              lastActive: new Date().toISOString()
-            });
-          }
-        }, 12000);
-
-        disconnectTimeouts.set(uIdStr, timeout);
-      }
     }
   });
 });

@@ -50,13 +50,6 @@ router.get('/me', protect, asyncHandler(async (req, res) => {
   res.json(userObj);
 }));
 
-// GET currently online active users
-router.get('/online-users', protect, asyncHandler(async (req, res) => {
-  const getOnlineUsers = req.app.get('getOnlineUsers');
-  const list = getOnlineUsers ? getOnlineUsers() : [];
-  res.json(list);
-}));
-
 // Helper: check if a photo URL is a real CDN-hosted photo (not a local URI or placeholder)
 const isValidCloudPhoto = (url) => {
   if (!url || typeof url !== 'string') return false;
