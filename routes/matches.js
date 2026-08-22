@@ -116,6 +116,10 @@ router.get('/', protect, asyncHandler(async (req, res) => {
   const blockedMeIds = (blockedMe || []).map(u => u._id.toString());
   const allBlockedIds = new Set([...blockedIds, ...blockedMeIds]);
 
+  const filteredMatches = (matches || []).filter(match => {
+    return (match.users || []).every(u => u && u._id && !allBlockedIds.has(u._id.toString()));
+  });
+
   const Message = require('../models/Message');
 
   const allMatchUserIds = [];
