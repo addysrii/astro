@@ -102,45 +102,55 @@ function computeCompatibility(user, candidate) {
 // GET active matches for the user
 router.get('/', protect, asyncHandler(async (req, res) => {
   const currentUserId = req.user._id;
-  const currentUser = await User.findById(currentUserId).select('blockedUsers').lean();
-  const blockedIds = currentUser?.blockedUsers ? currentUser.blockedUsers.map(id => id.toString()) : [];
-  
-  // Find users who have blocked current user
-  const blockedMe = await User.find({ blockedUsers: currentUserId }).select('_id').lean();
-  const blockedMeIds = blockedMe.map(u => u._id.toString());
-  
-  const allBlockedIds = new Set([...blockedIds, ...blockedMeIds]);
 
-  const matches = await Match.find({ users: currentUserId })
-    .populate('users', 'name photos photo dob bio zodiacSign location prompts')
-    .sort({ createdAt: -1 })
-    .lean();
+  const [currentUser, blockedMe, matches] = await Promise.all([
+    User.findById(currentUserId).select('blockedUsers').lean(),
+    User.find({ blockedUsers: currentUserId }).select('_id').lean(),
+    Match.find({ users: currentUserId })
+      .populate('users', 'name photos photo dob bio zodiacSign location prompts')
+      .sort({ createdAt: -1 })
+      .lean()
+  ]);
+
+  const blockedIds = currentUser?.blockedUsers ? currentUser.blockedUsers.map(id => id.toString()) : [];
+  const blockedMeIds = (blockedMe || []).map(u => u._id.toString());
+  const allBlockedIds = new Set([...blockedIds, ...blockedMeIds]);
 
   const Message = require('../models/Message');
 
-  const filteredMatches = matches.filter(match => {
-    const otherUser = (match.users || []).find(u => u && u._id && u._id.toString() !== currentUserId.toString());
-    if (!otherUser) return false;
-    return !allBlockedIds.has(otherUser._id.toString());
+  const allMatchUserIds = [];
+  filteredMatches.forEach(m => {
+    const other = (m.users || []).find(u => u && u._id && u._id.toString() !== currentUserId.toString());
+    if (other && other._id) allMatchUserIds.push(other._id);
   });
 
-  const matchesWithMessages = await Promise.all(filteredMatches.map(async (match) => {
+  // Fetch all recent messages for all matches in ONE single fast indexed query
+  let latestMsgMap = new Map();
+  if (allMatchUserIds.length > 0) {
+    const recentMessages = await Message.find({
+      $or: [
+        { from: currentUserId, to: { $in: allMatchUserIds } },
+        { to: currentUserId, from: { $in: allMatchUserIds } }
+      ]
+    })
+    .select('text from to isRead createdAt')
+    .sort({ createdAt: -1 })
+    .lean();
+
+    recentMessages.forEach(msg => {
+      const otherId = msg.from.toString() === currentUserId.toString() ? msg.to.toString() : msg.from.toString();
+      if (!latestMsgMap.has(otherId)) {
+        latestMsgMap.set(otherId, msg);
+      }
+    });
+  }
+
+  const matchesWithMessages = filteredMatches.map(match => {
     const otherUser = (match.users || []).find(u => u && u._id && u._id.toString() !== currentUserId.toString());
-    let latestMessage = null;
-    if (otherUser) {
-      latestMessage = await Message.findOne({
-        $or: [
-          { from: currentUserId, to: otherUser._id },
-          { from: otherUser._id, to: currentUserId }
-        ]
-      })
-      .select('text from to isRead createdAt')
-      .sort({ createdAt: -1 })
-      .lean();
-    }
-    match.latestMessage = latestMessage;
+    const otherId = otherUser ? otherUser._id.toString() : null;
+    match.latestMessage = otherId ? (latestMsgMap.get(otherId) || null) : null;
     return match;
-  }));
+  });
 
   matchesWithMessages.sort((a, b) => {
     const timeA = a.latestMessage ? new Date(a.latestMessage.createdAt).getTime() : (a.createdAt ? new Date(a.createdAt).getTime() : 0);

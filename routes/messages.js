@@ -108,45 +108,47 @@ router.get('/', protect, asyncHandler(async (req, res) => {
 // Get message thread between current user and target user
 router.get('/thread/:userId', protect, asyncHandler(async (req, res) => {
   const { userId } = req.params;
+  const currentUserId = req.user._id;
 
-  const currentUser = await User.findById(req.user._id);
-  const targetUser = await User.findById(userId);
+  const [currentUser, targetUser, rawMessages] = await Promise.all([
+    User.findById(currentUserId).select('blockedUsers readReceiptsEnabled').lean(),
+    User.findById(userId).select('blockedUsers readReceiptsEnabled').lean(),
+    Message.find({
+      $or: [
+        { from: currentUserId, to: userId },
+        { from: userId, to: currentUserId }
+      ],
+      deletedFor: { $ne: currentUserId }
+    })
+    .select('text from to isRead isEdited createdAt')
+    .sort('createdAt')
+    .lean()
+  ]);
 
   if (!targetUser) {
     res.status(404);
     throw new Error('User not found');
   }
 
-  const isBlocked = (currentUser.blockedUsers && currentUser.blockedUsers.some(id => id.toString() === userId.toString())) ||
-                    (targetUser.blockedUsers && targetUser.blockedUsers.some(id => id.toString() === req.user._id.toString()));
+  const isBlocked = (currentUser?.blockedUsers && currentUser.blockedUsers.some(id => id.toString() === userId.toString())) ||
+                    (targetUser?.blockedUsers && targetUser.blockedUsers.some(id => id.toString() === currentUserId.toString()));
 
   if (isBlocked) {
     res.status(403);
     throw new Error('Access denied');
   }
 
-  const currentAllows = currentUser.readReceiptsEnabled !== false;
-  const targetAllows = targetUser.readReceiptsEnabled !== false;
+  const currentAllows = currentUser?.readReceiptsEnabled !== false;
+  const targetAllows = targetUser?.readReceiptsEnabled !== false;
   const readReceiptsEnabled = currentAllows && targetAllows;
 
-  let messages = await Message.find({
-    $or: [
-      { from: req.user._id, to: userId },
-      { from: userId, to: req.user._id }
-    ],
-    deletedFor: { $ne: req.user._id }  // exclude messages deleted for this user
-  }).sort('createdAt');
-
-  // If read receipts are disabled by either user, mask isRead as false for messages sent by req.user._id
-  if (!readReceiptsEnabled) {
-    messages = messages.map(m => {
-      const mObj = m.toObject();
-      if (mObj.from.toString() === req.user._id.toString()) {
-        mObj.isRead = false;
-      }
-      return mObj;
-    });
-  }
+  // If read receipts are disabled by either user, mask isRead as false for messages sent by current user
+  const messages = rawMessages.map(m => {
+    if (!readReceiptsEnabled && m.from.toString() === currentUserId.toString()) {
+      return { ...m, isRead: false };
+    }
+    return m;
+  });
 
   res.json(messages);
 }));
