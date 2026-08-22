@@ -168,18 +168,11 @@ router.post('/send-email-otp', asyncHandler(async (req, res) => {
       emailOtpExpires: otpExpires,
       emailVerified: false,
     });
-  } else {
     user.password = hashedPassword;
     user.emailOtp = otp;
     user.emailOtpExpires = otpExpires;
     await user.save();
   }
-
-  console.log(`\n======================================================`);
-  console.log(`[EMAIL OTP DEV] Email: ${cleanEmail}`);
-  console.log(`[EMAIL OTP DEV] Generated Email OTP is: ${otp}`);
-  console.log(`[EMAIL OTP DEV] You can also use bypass code: 123456`);
-  console.log(`======================================================\n`);
 
   // Dispatch email asynchronously
   sendVerificationEmail(cleanEmail, otp).catch(() => {});
@@ -375,12 +368,6 @@ router.post('/send-otp', asyncHandler(async (req, res) => {
   user.otpExpires = otpExpires;
   await user.save().catch(() => null);
 
-  console.log(`\n======================================================`);
-  console.log(`[TESTING / DEV] Phone: ${phone}`);
-  console.log(`[TESTING / DEV] Generated OTP is: ${otp}`);
-  console.log(`[TESTING / DEV] You can also use the bypass code: 123456`);
-  console.log(`======================================================\n`);
-
   // Fire-and-forget background SMS dispatch so API response returns instantly
   (async () => {
     if (smsProvider === 'hspsms' && hspsmsUsername && hspsmsApiKey) {
@@ -391,16 +378,12 @@ router.post('/send-otp', asyncHandler(async (req, res) => {
 
         const response = await fetch(hspsmsUrl);
         const responseText = await response.text();
-        console.log('[SMS Service] HSPSMS response:', responseText);
 
         if (responseText && (responseText.toLowerCase().includes('error') || responseText.toLowerCase().includes('invalid'))) {
-          console.error(`[SMS Service] HSPSMS error: ${responseText}`);
-        } else {
-          console.log(`[SMS Service] HSPSMS SMS successfully sent to ${phone}`);
+          console.error(`[SMS Service] HSPSMS dispatch error`);
         }
       } catch (smsError) {
         console.error('[SMS Service] HSPSMS sending failed:', smsError.message);
-        console.log(`[OTP Verification Fallback] Code for ${phone} is: ${otp}`);
       }
     } else if (smsProvider === 'msg91' && msg91AuthKey && msg91TemplateId) {
       try {

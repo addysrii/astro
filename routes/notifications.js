@@ -14,7 +14,6 @@ router.post('/push-token', protect, asyncHandler(async (req, res) => {
   }
 
   const updatedUser = await User.findByIdAndUpdate(req.user._id, { pushToken: token }, { new: true });
-  console.log(`[Push Token Registered] ✅ Successfully saved pushToken for User: ${updatedUser?.name} (${req.user._id}) => ${token}`);
   res.json({ success: true, message: 'Push token updated successfully', pushToken: token });
 }));
 

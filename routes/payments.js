@@ -714,4 +714,34 @@ router.post('/subscription/resume-autorenew', optionalAuth, asyncHandler(async (
   });
 }));
 
+/**
+ * @route   POST /api/payments/claim-plan
+ * @desc    Activate plan after completing Cashfree payment button
+ */
+router.post('/claim-plan', optionalAuth, asyncHandler(async (req, res) => {
+  const { planSelected = 'Monthly' } = req.body;
+  const currentPeriodStart = new Date();
+  const periodEndDate = new Date();
+  periodEndDate.setDate(periodEndDate.getDate() + 30);
+
+  const updatedUser = await User.findByIdAndUpdate(
+    req.user._id,
+    {
+      isPremium: true,
+      tier: 'Gold',
+      planSelected: planSelected,
+      subscriptionExpiresAt: periodEndDate,
+      autoRenew: true
+    },
+    { new: true }
+  ).select('-password');
+
+  res.json({
+    success: true,
+    isPaid: true,
+    user: updatedUser,
+    message: `${planSelected} activated successfully!`
+  });
+}));
+
 module.exports = router;
