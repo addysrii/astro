@@ -1,5 +1,6 @@
 const express = require('express');
 const router = express.Router();
+const jwt = require('jsonwebtoken');
 const asyncHandler = require('express-async-handler');
 const User = require('../models/User');
 const Message = require('../models/Message');
@@ -7,6 +8,68 @@ const Match = require('../models/Match');
 const Payment = require('../models/Payment');
 const Notification = require('../models/Notification');
 const { createNotification } = require('../utils/notifications');
+
+const ADMIN_USERNAME = process.env.ADMIN_USERNAME || 'admin';
+const ADMIN_PASSWORD = process.env.ADMIN_PASSWORD || 'auraadmin@2026';
+const ADMIN_SECRET = process.env.ADMIN_SECRET || 'aura_admin_secure_jwt_secret_token_key_2026';
+
+// ── POST /api/admin/login: Admin Dashboard Login ─────────────────────────────
+router.post('/login', asyncHandler(async (req, res) => {
+  const { username, password } = req.body;
+
+  if (!username || !password) {
+    res.status(400);
+    throw new Error('Please enter username and password');
+  }
+
+  if (username.trim() !== ADMIN_USERNAME || password !== ADMIN_PASSWORD) {
+    res.status(401);
+    throw new Error('Invalid admin credentials');
+  }
+
+  const token = jwt.sign(
+    { role: 'admin', user: username.trim() },
+    ADMIN_SECRET,
+    { expiresIn: '7d' }
+  );
+
+  res.json({
+    success: true,
+    message: 'Admin authentication successful',
+    token,
+    username: ADMIN_USERNAME
+  });
+}));
+
+// ── Admin Route Protection Middleware ────────────────────────────────────────
+const adminProtect = (req, res, next) => {
+  const authHeader = req.headers.authorization || req.headers['x-admin-token'];
+  let token = null;
+
+  if (authHeader && authHeader.startsWith('Bearer ')) {
+    token = authHeader.split(' ')[1];
+  } else if (authHeader) {
+    token = authHeader;
+  }
+
+  if (!token) {
+    return res.status(401).json({ success: false, error: 'Unauthorized: Admin token required' });
+  }
+
+  try {
+    const decoded = jwt.verify(token, ADMIN_SECRET);
+    if (!decoded || decoded.role !== 'admin') {
+      return res.status(403).json({ success: false, error: 'Forbidden: Insufficient privileges' });
+    }
+    req.admin = decoded;
+    next();
+  } catch (err) {
+    return res.status(401).json({ success: false, error: 'Unauthorized: Invalid or expired admin token' });
+  }
+};
+
+// Protect all admin management endpoints
+router.use(adminProtect);
 
 // ── GET /api/admin/stats: Real-time Analytics & Business Growth Metrics ──────
 router.get('/stats', asyncHandler(async (req, res) => {
@@ -233,7 +296,17 @@ router.post('/users/:id/action', asyncHandler(async (req, res) => {
   if (action === 'toggle-ban') {
     user.isBanned = !user.isBanned;
     await user.save();
-    return res.json({ success: true, message: `Ban status set to ${user.isBanned}`, isBanned: user.isBanned });
+
+    if (user.isBanned) {
+      const io = req.app.get('io');
+      if (io) {
+        io.to(user._id.toString()).emit('account_banned', {
+          message: 'Your account has been suspended by administration.'
+        });
+        io.in(user._id.toString()).disconnectSockets(true);
+      }
+    }
+    return res.json({ success: true, message: `Account ban status updated: ${user.isBanned ? 'BANNED 🛑' : 'ACTIVE ✅'}`, isBanned: user.isBanned });
   }
 
   res.status(400).json({ error: 'Invalid action' });
@@ -346,6 +419,204 @@ router.post('/broadcast', asyncHandler(async (req, res) => {
     message: `Broadcast successfully sent to ${targetUsers.length} users (${dispatchedCount} push notifications delivered).`,
     recipientCount: targetUsers.length,
     pushDelivered: dispatchedCount
+  });
+}));
+
+// ── GET /api/admin/matches: Live Matches Explorer ────────────────────────────
+router.get('/matches', asyncHandler(async (req, res) => {
+  const { limit = 50 } = req.query;
+  const matches = await Match.find()
+    .populate('users', 'name photos photo dob zodiacSign location phone email')
+    .sort({ createdAt: -1 })
+    .limit(parseInt(limit, 10))
+    .lean();
+
+  res.json({
+    success: true,
+    matches: matches.filter(m => m.users && m.users.length >= 2)
+  });
+}));
+
+// ── GET /api/admin/messages: Live Message Moderation Stream ───────────────────
+router.get('/messages', asyncHandler(async (req, res) => {
+  const { limit = 60, search = '' } = req.query;
+  const query = {};
+  if (search) {
+    query.text = { $regex: search.trim(), $options: 'i' };
+  }
+
+  const messages = await Message.find(query)
+    .populate('from', 'name photos photo phone email')
+    .populate('to', 'name photos photo phone email')
+    .sort({ createdAt: -1 })
+    .limit(parseInt(limit, 10))
+    .lean();
+
+  res.json({
+    success: true,
+    messages
+  });
+}));
+
+// ── POST /api/admin/users/:id/tier: Update User Subscription Tier ────────────
+router.post('/users/:id/tier', asyncHandler(async (req, res) => {
+  const { id } = req.params;
+  const { tier } = req.body;
+
+  const validTiers = ['Free', 'Plus', 'Gold', 'Platinum', 'Black'];
+  const formattedTier = tier ? tier.charAt(0).toUpperCase() + tier.slice(1).toLowerCase() : 'Free';
+
+  const user = await User.findById(id);
+  if (!user) {
+    res.status(404);
+    throw new Error('User not found');
+  }
+
+  user.subscriptionTier = formattedTier;
+  if (formattedTier !== 'Free') {
+    user.subscriptionExpiresAt = new Date(Date.now() + 365 * 24 * 60 * 60 * 1000); // 1 year VIP access
+  }
+  await user.save();
+
+  res.json({
+    success: true,
+    message: `Subscription tier updated to ${formattedTier}`,
+    tier: formattedTier
+  });
+}));
+
+// ── POST /api/admin/users/:id/send-push: Direct Push to Single User ──────────
+router.post('/users/:id/send-push', asyncHandler(async (req, res) => {
+  const { id } = req.params;
+  const { title, body, screen = 'Matches' } = req.body;
+
+  const user = await User.findById(id);
+  if (!user) {
+    res.status(404);
+    throw new Error('User not found');
+  }
+
+  // 1. In-app notification
+  const notif = await Notification.create({
+    recipient: user._id,
+    type: 'marketing',
+    title,
+    body,
+    data: { screen }
+  });
+
+  const io = req.app.get('io');
+  if (io) {
+    io.to(user._id.toString()).emit('notification', notif);
+    io.to(user._id.toString()).emit('new_notification', notif);
+  }
+
+  // 2. Push notification if token exists
+  let pushSent = false;
+  if (user.pushToken) {
+    try {
+      await fetch('https://exp.host/--/api/v2/push/send', {
+        method: 'POST',
+        headers: {
+          'Accept': 'application/json',
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify([{
+          to: user.pushToken,
+          sound: 'default',
+          title,
+          body,
+          priority: 'high',
+          data: { screen, type: 'marketing' }
+        }]),
+      });
+      pushSent = true;
+    } catch (e) {
+      console.error('[Direct Push Error]', e.message);
+    }
+  }
+
+  res.json({
+    success: true,
+    message: pushSent ? `Push notification delivered to ${user.name}!` : `In-app notification saved (No registered push token found for user).`,
+    pushSent
+  });
+}));
+
+// ── POST /api/admin/matchmaker: Instantly Pair Any Two Users ─────────────────
+router.post('/matchmaker', asyncHandler(async (req, res) => {
+  const { user1Id, user2Id, score = 88 } = req.body;
+
+  if (!user1Id || !user2Id) {
+    res.status(400);
+    throw new Error('Both user1Id and user2Id are required');
+  }
+
+  const [u1, u2] = await Promise.all([
+    User.findById(user1Id),
+    User.findById(user2Id)
+  ]);
+
+  if (!u1 || !u2) {
+    res.status(404);
+    throw new Error('One or both users not found');
+  }
+
+  if (!u1.likes) u1.likes = [];
+  if (!u1.likes.some(id => id.toString() === user2Id.toString())) {
+    u1.likes.push(user2Id);
+  }
+  await u1.save();
+
+  if (!u2.likes) u2.likes = [];
+  if (!u2.likes.some(id => id.toString() === user1Id.toString())) {
+    u2.likes.push(user1Id);
+  }
+  await u2.save();
+
+  let match = await Match.findOne({
+    users: { $all: [user1Id, user2Id] }
+  });
+
+  if (!match) {
+    match = await Match.create({
+      users: [user1Id, user2Id],
+      score: parseInt(score, 10) || 88
+    });
+  }
+
+  const io = req.app.get('io');
+  if (io) {
+    io.to(user1Id.toString()).emit('new_story', { matchId: match._id });
+    io.to(user2Id.toString()).emit('new_story', { matchId: match._id });
+  }
+
+  res.json({
+    success: true,
+    message: `Successfully matched ${u1.name} and ${u2.name}!`,
+    match
+  });
+}));
+
+// ── GET /api/admin/campaigns: Broadcast Campaign History ──────────────────────
+router.get('/campaigns', asyncHandler(async (req, res) => {
+  const campaigns = await Notification.aggregate([
+    { $match: { type: 'marketing' } },
+    {
+      $group: {
+        _id: { title: '$title', body: '$body' },
+        createdAt: { $first: '$createdAt' },
+        recipientsCount: { $sum: 1 },
+        data: { $first: '$data' }
+      }
+    },
+    { $sort: { createdAt: -1 } },
+    { $limit: 20 }
+  ]);
+
+  res.json({
+    success: true,
+    campaigns
   });
 }));
 

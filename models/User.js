@@ -95,6 +95,7 @@ const userSchema = new mongoose.Schema({
     updatedAt: { type: Date }
   },
   isVerified: { type: Boolean, default: false },
+  isBanned: { type: Boolean, default: false },
   verificationStatus: { type: String, enum: ['VERIFIED', 'FAILED', 'UNVERIFIED'], default: 'UNVERIFIED' },
   verificationMethod: { type: String, default: 'face_match_mvp' },
   matchScore: { type: Number },

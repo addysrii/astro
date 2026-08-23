@@ -8,20 +8,31 @@ const Message = require('../models/Message');
 const { protect } = require('../middleware/auth');
 const { createNotification } = require('../utils/notifications');
 
-// GET /api/stories - Get all active stories grouped by user
+// GET /api/stories - Get active stories of matched users and current user
 router.get('/', protect, asyncHandler(async (req, res) => {
   const currentUserId = req.user._id;
   const now = new Date();
 
   // Find all active matches for current user
   const matches = await Match.find({ users: currentUserId }).select('users').lean();
-  const matchedUserIds = matches.flatMap(m => (m.users || []).filter(u => u.toString() !== currentUserId.toString()));
+  const matchedUserIds = matches.flatMap(m => (m.users || []).filter(u => u && u.toString() !== currentUserId.toString()));
 
-  // Allowed users: current user + all matched users
-  const allowedUserIds = [currentUserId, ...matchedUserIds];
+  // Blocked users filter
+  const [currentUser, blockedMe] = await Promise.all([
+    User.findById(currentUserId).select('blockedUsers').lean(),
+    User.find({ blockedUsers: currentUserId }).select('_id').lean()
+  ]);
+  const blockedIds = currentUser?.blockedUsers ? currentUser.blockedUsers.map(id => id.toString()) : [];
+  const blockedMeIds = (blockedMe || []).map(u => u._id.toString());
+  const allBlockedIds = new Set([...blockedIds, ...blockedMeIds]);
 
-  // Fetch all non-expired stories from these users (or public discoverable stories)
+  // Allowed users: current user + all matched users (excluding blocked users)
+  const validMatchedUserIds = matchedUserIds.filter(id => !allBlockedIds.has(id.toString()));
+  const allowedUserIds = [currentUserId, ...validMatchedUserIds];
+
+  // Fetch all non-expired stories strictly from matched users and current user
   const stories = await Story.find({
+    user: { $in: allowedUserIds },
     expiresAt: { $gt: now }
   })
   .populate('user', 'name photos photo dob zodiacSign')

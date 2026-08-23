@@ -19,6 +19,10 @@ const protect = asyncHandler(async (req, res, next) => {
       res.status(401);
       throw new Error('Not authorized, user not found');
     }
+    if (user.isBanned) {
+      res.status(403);
+      throw new Error('Your account has been suspended by administration.');
+    }
     req.user = user;
     next();
   } catch (err) {

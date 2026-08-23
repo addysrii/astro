@@ -517,6 +517,12 @@ router.post('/like', protect, asyncHandler(async (req, res) => {
         body: `The stars aligned between you and ${targetUser.name || 'someone'}. Connect now!`,
         data: { matchId: match._id.toString() }
       }).catch(e => console.error('[Notif error]:', e.message));
+
+      const io = req.app.get('io');
+      if (io) {
+        io.to(targetUserId.toString()).emit('new_story', { matchId: match._id });
+        io.to(currentUser._id.toString()).emit('new_story', { matchId: match._id });
+      }
     }
   } else if (!wasLikedAlready) {
     // Send alignment interest/like notification asynchronously
@@ -645,6 +651,12 @@ router.post('/superlike', protect, asyncHandler(async (req, res) => {
         body: `You and ${targetUser.name || 'someone'} matched via Super Like!`,
         data: { matchId: match._id.toString() }
       }).catch(e => console.error('[Notif error]:', e.message));
+
+      const io = req.app.get('io');
+      if (io) {
+        io.to(targetUserId.toString()).emit('new_story', { matchId: match._id });
+        io.to(currentUser._id.toString()).emit('new_story', { matchId: match._id });
+      }
     }
   } else if (!wasLikedAlready) {
     // Send high-priority Super Like notification asynchronously

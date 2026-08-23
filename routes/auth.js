@@ -143,6 +143,10 @@ router.post('/send-email-otp', asyncHandler(async (req, res) => {
       res.status(400);
       throw new Error('No account found with this email address. Please sign up first.');
     }
+    if (user.isBanned) {
+      res.status(403);
+      throw new Error('Your account has been suspended by administration.');
+    }
     if (user.password) {
       const isMatch = await bcrypt.compare(password, user.password);
       if (!isMatch) {
@@ -197,6 +201,11 @@ router.post('/verify-email-otp', asyncHandler(async (req, res) => {
   if (!user) {
     res.status(400);
     throw new Error('User account not found');
+  }
+
+  if (user.isBanned) {
+    res.status(403);
+    throw new Error('Your account has been suspended by administration.');
   }
 
   const isValidOtp = otp === '123456' || (user.emailOtp === otp && user.emailOtpExpires > new Date());
@@ -255,6 +264,12 @@ router.post('/login', asyncHandler(async (req, res) => {
     res.status(401);
     throw new Error('Invalid credentials');
   }
+
+  if (user.isBanned) {
+    res.status(403);
+    throw new Error('Your account has been suspended by administration.');
+  }
+
   const token = jwt.sign({ id: user._id }, process.env.JWT_SECRET || 'astrosecret', { expiresIn: '30d' });
   const userResponse = user.toObject();
   userResponse.id = user._id.toString();
@@ -281,6 +296,11 @@ router.post('/google', asyncHandler(async (req, res) => {
       email: userEmail,
       photos: [],
     });
+  }
+
+  if (user.isBanned) {
+    res.status(403);
+    throw new Error('Your account has been suspended by administration.');
   }
 
   const token = jwt.sign({ id: user._id }, process.env.JWT_SECRET || 'astrosecret', { expiresIn: '30d' });
@@ -362,6 +382,11 @@ router.post('/send-otp', asyncHandler(async (req, res) => {
         name: `User_${phone.slice(-4)}`
       });
     }
+  }
+
+  if (user && user.isBanned) {
+    res.status(403);
+    throw new Error('Your account has been suspended by administration.');
   }
 
   user.otp = otp;
@@ -487,6 +512,11 @@ router.post('/verify-otp', asyncHandler(async (req, res) => {
       user.otpExpires = undefined;
       await user.save();
     }
+  }
+
+  if (user.isBanned) {
+    res.status(403);
+    throw new Error('Your account has been suspended by administration.');
   }
 
   const token = jwt.sign({ id: user._id }, process.env.JWT_SECRET || 'astrosecret', { expiresIn: '30d' });
