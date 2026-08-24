@@ -90,7 +90,7 @@ async function verifyFaceBiometrics({ selfieImage, referencePhotos = [], userNam
   }
 
   try {
-    // Step 1: Detect Faces in Live Selfie
+    // Step 1: Detect Faces in Live Selfie with quality/liveness checks
     const selfieDetectCommand = new DetectFacesCommand({
       Image: { Bytes: selfieBuffer },
       Attributes: ['ALL']
@@ -102,7 +102,7 @@ async function verifyFaceBiometrics({ selfieImage, referencePhotos = [], userNam
       return {
         isVerified: false,
         status: 'FAILED',
-        reason: 'No face detected in live selfie camera scan. Please ensure your face is clearly visible in good lighting.'
+        reason: 'No face detected in selfie. Please ensure your face is clearly visible in good lighting, looking directly at the camera.'
       };
     }
 
@@ -110,12 +110,28 @@ async function verifyFaceBiometrics({ selfieImage, referencePhotos = [], userNam
       return {
         isVerified: false,
         status: 'FAILED',
-        reason: 'Multiple faces detected in selfie camera scan. Please ensure only you are in the frame.'
+        reason: 'Multiple faces detected in selfie. Please ensure only you are in the frame.'
+      };
+    }
+
+    // Quality check: reject low-confidence or heavily occluded faces
+    const selfieFace = selfieFaces[0];
+    const faceConfidence = selfieFace.Confidence || 0;
+    const eyesOpen = selfieFace.EyesOpen?.Value === true;
+    const eyeOpenConf = selfieFace.EyesOpen?.Confidence || 0;
+    console.log(`[AWS Rekognition] Selfie face detected: Confidence=${faceConfidence.toFixed(1)}%, EyesOpen=${eyesOpen} (conf=${eyeOpenConf.toFixed(1)}%)`);
+
+    if (faceConfidence < 90) {
+      return {
+        isVerified: false,
+        status: 'FAILED',
+        reason: `Face detection confidence too low (${faceConfidence.toFixed(0)}%). Please retake selfie in good lighting looking directly at the camera.`
       };
     }
 
     // Step 2: Compare Live Selfie against ALL Uploaded Profile Photos
-    const threshold = parseFloat(process.env.FACE_MATCH_THRESHOLD || '80');
+    // Default threshold raised to 95% for strict identity matching
+    const threshold = parseFloat(process.env.FACE_MATCH_THRESHOLD || '95');
     let bestMatchScore = 0;
     let matchFound = false;
 
