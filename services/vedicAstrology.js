@@ -57,20 +57,24 @@ function parseDateTime(dobInput, birthTimeInput) {
 
   if (birthTimeInput && typeof birthTimeInput === 'string') {
     const cleanTime = birthTimeInput.trim().toUpperCase();
-    const isPM = cleanTime.includes('PM');
-    const isAM = cleanTime.includes('AM');
-    const timeDigits = cleanTime.replace(/[^0-9:]/g, '');
-    const parts = timeDigits.split(':');
+    const isUnknown = cleanTime.includes("DON'T KNOW") || cleanTime.includes('UNKNOWN') || cleanTime.includes('NOT SURE');
 
-    if (parts.length >= 1) {
-      let h = parseInt(parts[0], 10) || 0;
-      let m = parseInt(parts[1], 10) || 0;
+    if (!isUnknown) {
+      const isPM = cleanTime.includes('PM');
+      const isAM = cleanTime.includes('AM');
+      const timeDigits = cleanTime.replace(/[^0-9:]/g, '');
+      const parts = timeDigits.split(':');
 
-      if (isPM && h < 12) h += 12;
-      if (isAM && h === 12) h = 0;
+      if (parts.length >= 1 && parts[0] !== '') {
+        let h = parseInt(parts[0], 10) || 0;
+        let m = parseInt(parts[1], 10) || 0;
 
-      hour = Math.min(23, Math.max(0, h));
-      minute = Math.min(59, Math.max(0, m));
+        if (isPM && h < 12) h += 12;
+        if (isAM && h === 12) h = 0;
+
+        hour = Math.min(23, Math.max(0, h));
+        minute = Math.min(59, Math.max(0, m));
+      }
     }
   }
 
@@ -105,7 +109,12 @@ async function calculateVedicBirthChart(userData) {
   if (!dob) throw new Error('Date of Birth (dob) is required.');
   if (!birthCity || !birthCity.trim()) throw new Error('Birth city (birthCity) is required for Vedic calculation.');
 
-  const hasExactBirthTime = Boolean(birthTime && birthTime.trim());
+  const hasExactBirthTime = Boolean(
+    birthTime &&
+    birthTime.trim() &&
+    !birthTime.toLowerCase().includes("don't know") &&
+    !birthTime.toLowerCase().includes('unknown')
+  );
   const effectiveBirthTime = hasExactBirthTime ? birthTime : '12:00 PM';
 
   // 1. Resolve birthplace coordinates and timezone

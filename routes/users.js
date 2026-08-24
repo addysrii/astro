@@ -595,9 +595,9 @@ router.post('/ai-vedic-chart', protect, asyncHandler(async (req, res) => {
   res.json({ success: true, chart: chartData, cached: false });
 }));
 
-// POST /api/users/verify-face - Authoritative AWS Rekognition Face Verification
+// POST /api/users/verify-face - Authoritative Biometric Face Verification
 router.post('/verify-face', protect, asyncHandler(async (req, res) => {
-  const { verifyFaceBiometrics } = require('../services/faceVerificationService');
+  const { verifyFaceBiometrics, isAwsConfigured } = require('../services/faceVerificationService');
   const { selfieImage, profilePhotos: clientPhotos, profilePhoto: clientSinglePhoto } = req.body;
 
   // Filter out Google account avatars
@@ -605,7 +605,7 @@ router.post('/verify-face', protect, asyncHandler(async (req, res) => {
   const clientProvided = Array.isArray(clientPhotos) ? clientPhotos : (clientSinglePhoto ? [clientSinglePhoto] : []);
   const referencePhotos = [...new Set([...userCustomPhotos, ...clientProvided])].filter(p => p && p.length > 20 && !p.includes('googleusercontent.com'));
 
-  if (referencePhotos.length < 3) {
+  if (referencePhotos.length === 0) {
     req.user.isVerified = false;
     req.user.verificationStatus = 'FAILED';
     await req.user.save();
@@ -613,33 +613,29 @@ router.post('/verify-face', protect, asyncHandler(async (req, res) => {
       success: false,
       isVerified: false,
       status: 'FAILED',
-      reason: `Minimum 3 uploaded profile photos required before face verification. You have ${referencePhotos.length}/3 photos.`
+      reason: 'Please upload at least 1 profile photo before completing face verification.'
     });
   }
 
-  // Security: Production simulator bypass protection
-  const isProd = process.env.NODE_ENV === 'production';
-  const isBypassAllowed = !isProd && (req.body.isSimulatorBypass === true || process.env.BYPASS_FACE_VERIFICATION === 'true');
+  const verificationResult = await verifyFaceBiometrics({
+    selfieImage,
+    referencePhotos,
+    userName: req.user.name
+  });
 
-  const verificationResult = isBypassAllowed
-    ? { isVerified: true, status: 'VERIFIED', matchScore: 0.99, verifiedAt: new Date() }
-    : await verifyFaceBiometrics({
-        selfieImage,
-        referencePhotos,
-        userName: req.user.name
-      });
+  const method = 'aws_rekognition';
 
   if (verificationResult.isVerified) {
     req.user.isVerified = true;
     req.user.verificationStatus = 'VERIFIED';
-    req.user.verificationMethod = 'aws_rekognition';
+    req.user.verificationMethod = method;
     req.user.matchScore = verificationResult.matchScore || 0.95;
     req.user.verifiedAt = new Date();
     await req.user.save();
   } else {
     req.user.isVerified = false;
     req.user.verificationStatus = verificationResult.status || 'FAILED';
-    req.user.verificationMethod = 'aws_rekognition';
+    req.user.verificationMethod = method;
     req.user.matchScore = verificationResult.matchScore || 0;
     await req.user.save();
   }
@@ -648,7 +644,7 @@ router.post('/verify-face', protect, asyncHandler(async (req, res) => {
     success: verificationResult.isVerified,
     isVerified: req.user.isVerified,
     status: verificationResult.status || (req.user.isVerified ? 'VERIFIED' : 'FAILED'),
-    reason: verificationResult.reason || (req.user.isVerified ? 'Verification passed successfully.' : 'Face match failed.')
+    reason: verificationResult.reason || (req.user.isVerified ? 'Verification passed successfully.' : 'Face verification failed.')
   });
 }));
 

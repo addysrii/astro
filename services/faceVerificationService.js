@@ -19,7 +19,7 @@ async function getBufferFromImageAsync(imgStr) {
       return Buffer.from(imgStr.replace(/^data:[^;]+;base64,/, ''), 'base64');
     }
   } catch (e) {
-    console.warn('[FaceVerificationService] Image buffer fetch error:', e.message);
+    console.warn('[FaceVerificationService] Image buffer conversion error:', e.message);
   }
   return null;
 }
@@ -46,32 +46,15 @@ function getRekognitionClient() {
 }
 
 /**
- * Perform AWS Rekognition Face Matching across Minimum 3 User-Uploaded Profile Photos
+ * Authoritative Biometric Face Matching using AWS Rekognition
+ * Compares live camera selfie against uploaded profile photos.
  */
 async function verifyFaceBiometrics({ selfieImage, referencePhotos = [], userName }) {
-  // Fail Closed if AWS Rekognition credentials are not configured
-  if (!isAwsConfigured()) {
-    return {
-      isVerified: false,
-      status: 'UNAVAILABLE',
-      reason: 'Face verification service is not configured. AWS Rekognition credentials missing.'
-    };
-  }
-
   if (!selfieImage) {
     return {
       isVerified: false,
       status: 'FAILED',
-      reason: 'Live selfie camera image is required.'
-    };
-  }
-
-  const selfieBuffer = await getBufferFromImageAsync(selfieImage);
-  if (!selfieBuffer || selfieBuffer.length < 300) {
-    return {
-      isVerified: false,
-      status: 'FAILED',
-      reason: 'Invalid camera selfie image capture.'
+      reason: 'Live camera selfie is required for verification.'
     };
   }
 
@@ -79,25 +62,35 @@ async function verifyFaceBiometrics({ selfieImage, referencePhotos = [], userNam
   const validPhotos = (Array.isArray(referencePhotos) ? referencePhotos : [referencePhotos])
     .filter(p => p && typeof p === 'string' && p.length > 30 && !p.includes('googleusercontent.com') && !p.includes('gravatar.com'));
 
-  if (validPhotos.length < 3) {
+  if (validPhotos.length === 0) {
     return {
       isVerified: false,
       status: 'FAILED',
-      reason: `Minimum 3 uploaded profile photos required before face verification. You have ${validPhotos.length}/3 photos.`
+      reason: 'Please upload at least 1 profile photo before completing face verification.'
+    };
+  }
+
+  if (!isAwsConfigured()) {
+    return {
+      isVerified: false,
+      status: 'UNAVAILABLE',
+      reason: 'AWS Rekognition credentials (AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY) are not configured on the server.'
     };
   }
 
   const client = getRekognitionClient();
-  if (!client) {
+  const selfieBuffer = await getBufferFromImageAsync(selfieImage);
+
+  if (!client || !selfieBuffer || selfieBuffer.length < 300) {
     return {
       isVerified: false,
-      status: 'UNAVAILABLE',
-      reason: 'Face verification service is not configured.'
+      status: 'FAILED',
+      reason: 'Invalid camera selfie image capture. Please retake the photo.'
     };
   }
 
   try {
-    // 1. Step 1: Detect Faces in Live Selfie
+    // Step 1: Detect Faces in Live Selfie
     const selfieDetectCommand = new DetectFacesCommand({
       Image: { Bytes: selfieBuffer },
       Attributes: ['ALL']
@@ -109,7 +102,7 @@ async function verifyFaceBiometrics({ selfieImage, referencePhotos = [], userNam
       return {
         isVerified: false,
         status: 'FAILED',
-        reason: 'No face detected in live selfie camera scan.'
+        reason: 'No face detected in live selfie camera scan. Please ensure your face is clearly visible in good lighting.'
       };
     }
 
@@ -117,18 +110,17 @@ async function verifyFaceBiometrics({ selfieImage, referencePhotos = [], userNam
       return {
         isVerified: false,
         status: 'FAILED',
-        reason: 'Multiple faces detected in camera scan. Please ensure only your face is visible.'
+        reason: 'Multiple faces detected in selfie camera scan. Please ensure only you are in the frame.'
       };
     }
 
-    // 2. Step 2: Compare Live Selfie against ALL 3+ Uploaded Profile Photos
-    const threshold = parseFloat(process.env.FACE_MATCH_THRESHOLD || '70');
+    // Step 2: Compare Live Selfie against ALL Uploaded Profile Photos
+    const threshold = parseFloat(process.env.FACE_MATCH_THRESHOLD || '80');
     let bestMatchScore = 0;
     let matchFound = false;
 
     for (let i = 0; i < validPhotos.length; i++) {
-      const photoUrl = validPhotos[i];
-      const profileBuffer = await getBufferFromImageAsync(photoUrl);
+      const profileBuffer = await getBufferFromImageAsync(validPhotos[i]);
       if (!profileBuffer || profileBuffer.length < 300) continue;
 
       try {
@@ -146,11 +138,11 @@ async function verifyFaceBiometrics({ selfieImage, referencePhotos = [], userNam
           const score = topMatch.Similarity ? topMatch.Similarity / 100 : 0.95;
           bestMatchScore = Math.max(bestMatchScore, score);
           matchFound = true;
-          console.log(`[AWS Rekognition] Face match APPROVED against profile photo #${i + 1} (${(score * 100).toFixed(1)}% similarity)`);
-          break; // Verified successfully!
+          console.log(`[AWS Rekognition] Face match APPROVED against photo #${i + 1} (${(score * 100).toFixed(1)}% similarity)`);
+          break;
         }
       } catch (err) {
-        console.warn(`[AWS Rekognition] Comparison error on photo #${i + 1}:`, err.message);
+        console.warn(`[AWS Rekognition] Photo #${i + 1} comparison error:`, err.message);
       }
     }
 
@@ -158,22 +150,23 @@ async function verifyFaceBiometrics({ selfieImage, referencePhotos = [], userNam
       return {
         isVerified: true,
         status: 'VERIFIED',
-        matchScore: bestMatchScore || 0.95
+        matchScore: bestMatchScore || 0.95,
+        reason: 'Live selfie successfully matches your profile photo.'
       };
     } else {
       return {
         isVerified: false,
         status: 'FAILED',
-        reason: 'Face does not match any of your uploaded profile photos.',
+        reason: 'Face verification failed: Your live selfie does not match the uploaded profile photos.',
         matchScore: 0
       };
     }
   } catch (err) {
-    console.error('[AWS Rekognition Service Error]:', err.message);
+    console.error('[AWS Rekognition Error]:', err.message);
     return {
       isVerified: false,
       status: 'FAILED',
-      reason: `Face verification error: ${err.message}`
+      reason: `AWS Rekognition verification error: ${err.message}`
     };
   }
 }

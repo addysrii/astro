@@ -118,25 +118,31 @@ router.get('/stats', asyncHandler(async (req, res) => {
   const tierAggregation = await User.aggregate([
     {
       $group: {
-        _id: { $ifNull: ['$subscriptionTier', 'free'] },
+        _id: { $ifNull: ['$subscriptionTier', '$tier'] },
         count: { $sum: 1 }
       }
     }
   ]);
 
   const tierCounts = {
-    free: 0,
-    plus: 0,
-    gold: 0,
-    platinum: 0,
-    black: 0
+    Free: 0,
+    Premium: 0,
+    Elite: 0,
+    Platinum: 0,
+    Black: 0
   };
   tierAggregation.forEach(item => {
-    const key = (item._id || 'free').toLowerCase();
-    if (tierCounts[key] !== undefined) {
-      tierCounts[key] = item.count;
+    const rawKey = (item._id || 'Free').toString();
+    const normalized = rawKey.charAt(0).toUpperCase() + rawKey.slice(1).toLowerCase();
+    // Normalize older 'Plus' -> 'Premium', 'Gold' -> 'Elite'
+    let mapped = normalized;
+    if (normalized === 'Plus') mapped = 'Premium';
+    if (normalized === 'Gold') mapped = 'Elite';
+
+    if (tierCounts[mapped] !== undefined) {
+      tierCounts[mapped] += item.count;
     } else {
-      tierCounts[key] = item.count;
+      tierCounts[mapped] = item.count;
     }
   });
 
@@ -463,7 +469,7 @@ router.post('/users/:id/tier', asyncHandler(async (req, res) => {
   const { id } = req.params;
   const { tier } = req.body;
 
-  const validTiers = ['Free', 'Plus', 'Gold', 'Platinum', 'Black'];
+  const validTiers = ['Free', 'Premium', 'Elite', 'Platinum', 'Black'];
   const formattedTier = tier ? tier.charAt(0).toUpperCase() + tier.slice(1).toLowerCase() : 'Free';
 
   const user = await User.findById(id);
@@ -473,8 +479,16 @@ router.post('/users/:id/tier', asyncHandler(async (req, res) => {
   }
 
   user.subscriptionTier = formattedTier;
+  user.tier = formattedTier;
+  user.planSelected = formattedTier;
+
   if (formattedTier !== 'Free') {
+    user.isPremium = true;
+    user.planActivatedAt = new Date();
     user.subscriptionExpiresAt = new Date(Date.now() + 365 * 24 * 60 * 60 * 1000); // 1 year VIP access
+  } else {
+    user.isPremium = false;
+    user.subscriptionExpiresAt = null;
   }
   await user.save();
 

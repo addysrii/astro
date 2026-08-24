@@ -227,44 +227,45 @@ router.get('/recommendations', protect, asyncHandler(async (req, res) => {
   const currentUserOrientations = (Array.isArray(currentUser.sexualOrientation) ? currentUser.sexualOrientation : [currentUser.sexualOrientation || 'Straight']).map(o => String(o).toLowerCase());
   const currentUserPrefs = parsePreferences(currentUser.interestedIn);
 
-  let targetGenders = [];
+  let targetGenderRegexes = [];
 
   if (!currentUserPrefs.wantsEveryone) {
     if (currentUserPrefs.wantsWomen) {
-      targetGenders.push('Woman', 'Women', 'Female', 'female', 'woman', 'Trans Woman');
+      targetGenderRegexes.push(/^(woman|women|female|trans woman)$/i);
     }
     if (currentUserPrefs.wantsMen) {
-      targetGenders.push('Man', 'Men', 'Male', 'male', 'man', 'Trans Man');
+      targetGenderRegexes.push(/^(man|men|male|trans man)$/i);
     }
     if (currentUserPrefs.wantsNonBinary) {
-      targetGenders.push('Non-binary', 'Non-binary people', 'Nonbinary', 'Other', 'Other (self-describe)');
+      targetGenderRegexes.push(/^(non-binary|nonbinary|other|non-binary people)$/i);
     }
   } else if (!currentUser.interestedIn) {
     // If user has not set interestedIn yet, infer from gender & sexual orientation
     if (isMan(currentUserGender)) {
       if (currentUserOrientations.some(o => o.includes('gay'))) {
-        targetGenders = ['Man', 'Men', 'Male', 'male', 'man', 'Trans Man'];
+        targetGenderRegexes.push(/^(man|men|male|trans man)$/i);
       } else if (currentUserOrientations.some(o => o.includes('bisexual') || o.includes('pansexual'))) {
-        targetGenders = ['Woman', 'Women', 'Female', 'female', 'woman', 'Man', 'Men', 'Male', 'male', 'man', 'Non-binary', 'Other'];
+        targetGenderRegexes.push(/^(woman|women|female|trans woman|man|men|male|trans man|non-binary|other)$/i);
       } else {
-        targetGenders = ['Woman', 'Women', 'Female', 'female', 'woman', 'Trans Woman'];
+        targetGenderRegexes.push(/^(woman|women|female|trans woman)$/i);
       }
     } else if (isWoman(currentUserGender)) {
       if (currentUserOrientations.some(o => o.includes('lesbian'))) {
-        targetGenders = ['Woman', 'Women', 'Female', 'female', 'woman', 'Trans Woman'];
+        targetGenderRegexes.push(/^(woman|women|female|trans woman)$/i);
       } else if (currentUserOrientations.some(o => o.includes('bisexual') || o.includes('pansexual'))) {
-        targetGenders = ['Woman', 'Women', 'Female', 'female', 'woman', 'Man', 'Men', 'Male', 'male', 'man', 'Non-binary', 'Other'];
+        targetGenderRegexes.push(/^(woman|women|female|trans woman|man|men|male|trans man|non-binary|other)$/i);
       } else {
-        targetGenders = ['Man', 'Men', 'Male', 'male', 'man', 'Trans Man'];
+        targetGenderRegexes.push(/^(man|men|male|trans man)$/i);
       }
     }
   }
 
   let query = {
-    _id: { $nin: alwaysExcludeIds }
+    _id: { $nin: alwaysExcludeIds },
+    gender: { $exists: true, $ne: null, $nin: ['', 'undefined'] }
   };
-  if (targetGenders.length > 0) {
-    query.gender = { $in: targetGenders };
+  if (targetGenderRegexes.length > 0) {
+    query.gender = { $in: targetGenderRegexes };
   }
 
   let candidates = await User.find(query)
