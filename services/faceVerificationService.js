@@ -119,9 +119,14 @@ async function verifyFaceBiometrics({ selfieImage, referencePhotos = [], userNam
     let bestMatchScore = 0;
     let matchFound = false;
 
+    console.log(`[AWS Rekognition] Starting face comparison across ${validPhotos.length} profile photo(s) with SimilarityThreshold=${threshold}%...`);
+
     for (let i = 0; i < validPhotos.length; i++) {
       const profileBuffer = await getBufferFromImageAsync(validPhotos[i]);
-      if (!profileBuffer || profileBuffer.length < 300) continue;
+      if (!profileBuffer || profileBuffer.length < 300) {
+        console.warn(`[AWS Rekognition] Photo #${i + 1} skipped (invalid buffer length)`);
+        continue;
+      }
 
       try {
         const compareCommand = new CompareFacesCommand({
@@ -132,14 +137,18 @@ async function verifyFaceBiometrics({ selfieImage, referencePhotos = [], userNam
 
         const compareRes = await client.send(compareCommand);
         const matches = compareRes.FaceMatches || [];
+        const unmatched = compareRes.UnmatchedFaces || [];
 
         if (matches.length > 0) {
           const topMatch = matches[0];
-          const score = topMatch.Similarity ? topMatch.Similarity / 100 : 0.95;
+          const similarityPct = topMatch.Similarity || 0;
+          const score = similarityPct / 100;
           bestMatchScore = Math.max(bestMatchScore, score);
           matchFound = true;
-          console.log(`[AWS Rekognition] Face match APPROVED against photo #${i + 1} (${(score * 100).toFixed(1)}% similarity)`);
+          console.log(`[AWS Rekognition] ✓ Face Match APPROVED on photo #${i + 1} (Similarity: ${similarityPct.toFixed(1)}% >= Threshold ${threshold}%)`);
           break;
+        } else {
+          console.log(`[AWS Rekognition] ✗ Photo #${i + 1} MISMATCH (No match above ${threshold}%. Unmatched faces in target: ${unmatched.length})`);
         }
       } catch (err) {
         console.warn(`[AWS Rekognition] Photo #${i + 1} comparison error:`, err.message);
@@ -147,6 +156,7 @@ async function verifyFaceBiometrics({ selfieImage, referencePhotos = [], userNam
     }
 
     if (matchFound) {
+      console.log(`[AWS Rekognition] === VERIFICATION APPROVED === Score: ${(bestMatchScore * 100).toFixed(1)}%`);
       return {
         isVerified: true,
         status: 'VERIFIED',
@@ -154,6 +164,7 @@ async function verifyFaceBiometrics({ selfieImage, referencePhotos = [], userNam
         reason: 'Live selfie successfully matches your profile photo.'
       };
     } else {
+      console.log(`[AWS Rekognition] === VERIFICATION REJECTED === Face does not match any profile photos.`);
       return {
         isVerified: false,
         status: 'FAILED',
