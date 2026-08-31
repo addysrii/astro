@@ -200,7 +200,7 @@ router.post('/send-email-otp', otpSendLimiter, asyncHandler(async (req, res) => 
   }
 
   // Dispatch email asynchronously
-  sendVerificationEmail(cleanEmail, otp).catch(() => {});
+  sendVerificationEmail(cleanEmail, otp).catch(() => { });
 
   res.json({
     success: true,
@@ -443,7 +443,7 @@ router.post('/send-otp', otpSendLimiter, asyncHandler(async (req, res) => {
     if (smsProvider === 'hspsms' && hspsmsUsername && hspsmsApiKey) {
       try {
         const mobileNumber = cleanPhone.replace('+', '');
-        const message = encodeURIComponent(`${otp} is the OTP for Auradating. Please do not share this OTP with anyone.`);
+        const message = encodeURIComponent(`${otp} is the OTP for Auradating. Please do not share this OTP with anyone. This SMS has been sent from GuestRAR`);
         const hspsmsUrl = `http://sms.hspsms.com/sendSMS?username=${encodeURIComponent(hspsmsUsername)}&message=${message}&sendername=${encodeURIComponent(hspsmsSenderName)}&smstype=${hspsmsSmsType}&numbers=${mobileNumber}&apikey=${hspsmsApiKey}`;
 
         const response = await fetch(hspsmsUrl);
@@ -463,7 +463,7 @@ router.post('/send-otp', otpSendLimiter, asyncHandler(async (req, res) => {
           sender: msg91SenderId,
           recipients: [{ mobiles: mobileNumber, otp: otp }]
         };
-        
+
         await fetch('https://control.msg91.com/api/v5/flow/', {
           method: 'POST',
           headers: { 'authkey': msg91AuthKey, 'Content-Type': 'application/json' },
@@ -534,7 +534,7 @@ router.post('/verify-otp', otpVerifyLimiter, asyncHandler(async (req, res) => {
       existingPhoneOwner.otp = undefined;
       existingPhoneOwner.otpExpires = undefined;
       await existingPhoneOwner.save();
-      await User.deleteOne({ _id: user._id }).catch(() => {});
+      await User.deleteOne({ _id: user._id }).catch(() => { });
       user = existingPhoneOwner;
     } else {
       user.phone = cleanPhone;
