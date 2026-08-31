@@ -94,6 +94,8 @@ const userSchema = new mongoose.Schema({
     birthHash: { type: String },
     updatedAt: { type: Date }
   },
+  isPaused: { type: Boolean, default: false },
+  pausedAt: { type: Date, default: null },
   isVerified: { type: Boolean, default: false },
   isBanned: { type: Boolean, default: false },
   verificationStatus: { type: String, enum: ['VERIFIED', 'FAILED', 'UNVERIFIED'], default: 'UNVERIFIED' },

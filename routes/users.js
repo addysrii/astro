@@ -73,7 +73,8 @@ router.put('/me', protect, asyncHandler(async (req, res) => {
     'birthCity', 'showGenderOnProfile', 'sexualOrientation', 'showOrientationOnProfile',
     'height', 'languages', 'workout', 'kids', 'astroFactor', 'notifMatches',
     'notifMessages', 'notifNudges', 'notifMarketing', 'readReceiptsEnabled',
-    'photos', 'latitude', 'longitude', 'pushToken', 'onboardingCompleted', 'phone'
+    'photos', 'latitude', 'longitude', 'pushToken', 'onboardingCompleted', 'phone',
+    'isPaused'
   ];
 
   const updates = {};
@@ -223,6 +224,31 @@ router.delete('/me', protect, asyncHandler(async (req, res) => {
   console.log(`[Account Deletion] User ${userId} (${req.user.name || req.user.email || req.user.phone}) deleted permanently from MongoDB database.`);
 
   res.json({ success: true, message: 'Account permanently deleted from MongoDB.' });
+}));
+
+// POST /api/users/pause - Toggle or set pause status on account (Hinge-style Pause)
+router.post('/pause', protect, asyncHandler(async (req, res) => {
+  const { isPaused } = req.body;
+  const user = await User.findById(req.user._id);
+  if (!user) {
+    res.status(404);
+    throw new Error('User not found');
+  }
+
+  user.isPaused = typeof isPaused === 'boolean' ? isPaused : !user.isPaused;
+  user.pausedAt = user.isPaused ? new Date() : null;
+  await user.save();
+
+  console.log(`[User Pause] User ${user._id} (${user.name}) isPaused set to ${user.isPaused}`);
+
+  res.json({
+    success: true,
+    isPaused: user.isPaused,
+    pausedAt: user.pausedAt,
+    message: user.isPaused
+      ? 'Account paused. Your profile is now hidden from new people. Current matches can still chat with you.'
+      : 'Account unpaused. Your profile is now active and visible to new people.'
+  });
 }));
 
 // POST /api/users/block

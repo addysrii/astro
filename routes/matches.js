@@ -262,7 +262,8 @@ router.get('/recommendations', protect, asyncHandler(async (req, res) => {
 
   let query = {
     _id: { $nin: alwaysExcludeIds },
-    gender: { $exists: true, $ne: null, $nin: ['', 'undefined'] }
+    gender: { $exists: true, $ne: null, $nin: ['', 'undefined'] },
+    isPaused: { $ne: true }
   };
   if (targetGenderRegexes.length > 0) {
     query.gender = { $in: targetGenderRegexes };
