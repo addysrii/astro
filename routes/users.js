@@ -598,7 +598,7 @@ router.post('/ai-vedic-chart', protect, asyncHandler(async (req, res) => {
 // POST /api/users/verify-face - Authoritative Biometric Face Verification
 router.post('/verify-face', protect, asyncHandler(async (req, res) => {
   const { verifyFaceBiometrics } = require('../services/faceVerificationService');
-  const { selfieImage } = req.body;
+  const { selfieImage, secondaryPoseImage } = req.body;
 
   if (!selfieImage) {
     res.status(400);
@@ -623,6 +623,7 @@ router.post('/verify-face', protect, asyncHandler(async (req, res) => {
 
   const verificationResult = await verifyFaceBiometrics({
     selfieImage,
+    secondaryPoseImage,
     referencePhotos,
     userName: req.user.name
   });
