@@ -82,7 +82,7 @@ router.put('/me', protect, asyncHandler(async (req, res) => {
       updates[field] = req.body[field];
     }
   }
-  
+
   if (updates.phone) {
     const existingWithPhone = await User.findOne({ phone: updates.phone, _id: { $ne: req.user._id } });
     if (existingWithPhone) {
@@ -149,7 +149,7 @@ router.post('/send-email-otp', protect, asyncHandler(async (req, res) => {
     throw new Error('Please provide a valid email address');
   }
   const cleanEmail = email.trim().toLowerCase();
-  
+
   // Check if email belongs to another registered user account
   const existingWithEmail = await User.findOne({ email: cleanEmail, _id: { $ne: req.user._id } });
   if (existingWithEmail) {
@@ -261,7 +261,7 @@ router.post('/report', protect, asyncHandler(async (req, res) => {
   const path = require('path');
   const reportLogPath = path.join(__dirname, '../reports.log');
   const reportEntry = `${new Date().toISOString()} | Reporter: ${req.user._id} | Reported: ${targetUserId} | Reason: ${reason} | Comments: ${comments || 'None'}\n`;
-  
+
   fs.appendFileSync(reportLogPath, reportEntry);
   console.log(`[Safety Report] ${reportEntry.trim()}`);
 
@@ -271,7 +271,7 @@ router.post('/report', protect, asyncHandler(async (req, res) => {
   if (!isAlreadyBlocked) {
     currentUser.blockedUsers.push(targetUserId);
     await currentUser.save();
-    
+
     // Delete match
     const Match = require('../models/Match');
     await Match.findOneAndDelete({
@@ -409,11 +409,11 @@ router.get('/likes-received', protect, asyncHandler(async (req, res) => {
     const R = 6371;
     const dLat = (lat2 - lat1) * Math.PI / 180;
     const dLon = (lon2 - lon1) * Math.PI / 180;
-    const a = 
-      Math.sin(dLat/2) * Math.sin(dLat/2) +
-      Math.cos(lat1 * Math.PI / 180) * Math.cos(lat2 * Math.PI / 180) * 
-      Math.sin(dLon/2) * Math.sin(dLon/2);
-    const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1-a));
+    const a =
+      Math.sin(dLat / 2) * Math.sin(dLat / 2) +
+      Math.cos(lat1 * Math.PI / 180) * Math.cos(lat2 * Math.PI / 180) *
+      Math.sin(dLon / 2) * Math.sin(dLon / 2);
+    const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
     return Math.round(R * c);
   }
 
@@ -595,24 +595,160 @@ router.post('/ai-vedic-chart', protect, asyncHandler(async (req, res) => {
   res.json({ success: true, chart: chartData, cached: false });
 }));
 
-// POST /api/users/verify-face - Authoritative Biometric Face Verification
-router.post('/verify-face', protect, asyncHandler(async (req, res) => {
-  const { verifyFaceBiometrics } = require('../services/faceVerificationService');
-  const { selfieImage, secondaryPoseImage } = req.body;
+// In-memory sliding window rate limiter for face verification attempts (max 5 attempts per 15 min per user)
+const verificationAttemptsMap = new Map();
+const VERIFICATION_RATE_LIMIT_WINDOW_MS = 15 * 60 * 1000;
+const MAX_VERIFICATION_ATTEMPTS = 5;
 
-  if (!selfieImage) {
-    res.status(400);
-    throw new Error('Selfie image is required for biometric verification.');
+function checkVerificationRateLimit(userId) {
+  const now = Date.now();
+  const userAttempts = verificationAttemptsMap.get(userId.toString()) || [];
+  const recentAttempts = userAttempts.filter(timestamp => now - timestamp < VERIFICATION_RATE_LIMIT_WINDOW_MS);
+
+  if (recentAttempts.length >= MAX_VERIFICATION_ATTEMPTS) {
+    const oldest = recentAttempts[0];
+    const minutesLeft = Math.ceil((oldest + VERIFICATION_RATE_LIMIT_WINDOW_MS - now) / 60000);
+    return {
+      allowed: false,
+      minutesLeft
+    };
   }
 
-  // Strictly use authenticated user's database-persisted profile photos (exclude external avatars)
+  recentAttempts.push(now);
+  verificationAttemptsMap.set(userId.toString(), recentAttempts);
+  return { allowed: true };
+}
+
+/**
+ * POST /api/users/verification-session/start
+ * Securely initiates a cryptographic biometric verification session.
+ * Requires authenticated user.
+ */
+router.post('/verification-session/start', protect, asyncHandler(async (req, res) => {
+  const crypto = require('crypto');
+  const VerificationSession = require('../models/VerificationSession');
+  const { startAwsLivenessSession, isAwsConfigured } = require('../services/faceVerificationService');
+
+  // 1. Rate limiting check
+  const rateLimit = checkVerificationRateLimit(req.user._id);
+  if (!rateLimit.allowed) {
+    res.status(429);
+    throw new Error(`Too many verification attempts. Please try again in ${rateLimit.minutesLeft} minute(s).`);
+  }
+
+  // 2. Validate user profile has authoritative reference photos in DB
   const dbUser = await User.findById(req.user._id).select('photos name');
-  const referencePhotos = (dbUser?.photos || []).filter(p => p && typeof p === 'string' && !p.includes('googleusercontent.com') && !p.includes('gravatar.com') && p.length > 20);
+  const validPhotos = (dbUser?.photos || []).filter(
+    p => p && typeof p === 'string' && !p.includes('googleusercontent.com') && !p.includes('gravatar.com') && p.length > 20
+  );
+
+  if (validPhotos.length === 0) {
+    res.status(400);
+    throw new Error('Please upload and save at least 1 profile photo before starting face verification.');
+  }
+
+  // 3. Generate unique random cryptographic session and challenge
+  const sessionId = crypto.randomUUID();
+  const challengeNonce = crypto.randomBytes(16).toString('hex');
+  const poses = ['TURN_RIGHT', 'TURN_LEFT', 'TILT_UP'];
+  const requiredPose = poses[Math.floor(Math.random() * poses.length)];
+
+  let awsSessionId = null;
+  let challengeType = 'active_pose_challenge';
+
+  // Optional: Try native AWS Rekognition Face Liveness session if configured
+  if (process.env.AWS_REKOGNITION_LIVENESS_ENABLED === 'true' && isAwsConfigured()) {
+    try {
+      const awsSession = await startAwsLivenessSession();
+      awsSessionId = awsSession.sessionId;
+      challengeType = 'aws_face_liveness';
+    } catch (err) {
+      console.warn('[AWS Liveness Session Init Warning]:', err.message);
+    }
+  }
+
+  // 4. Persist session with 10-minute expiry
+  const expiresAt = new Date(Date.now() + 10 * 60 * 1000);
+  await VerificationSession.create({
+    userId: req.user._id,
+    sessionId,
+    awsSessionId,
+    challengeType,
+    challengeNonce,
+    requiredPose,
+    expiresAt,
+    status: 'CREATED'
+  });
+
+  res.status(200).json({
+    success: true,
+    sessionId,
+    awsSessionId,
+    challengeType,
+    requiredPose,
+    challengeNonce,
+    expiresAt
+  });
+}));
+
+/**
+ * POST /api/users/verify-face
+ * Authoritative Biometric Face Verification.
+ * Strictly enforces:
+ * - Session validation and single-use consumption (anti-replay)
+ * - Explicit liveness check (anti-spoofing)
+ * - Face matching against server-persisted reference photos (anti-identity-theft)
+ * - Server-authoritative state persistence (fail-closed)
+ */
+router.post('/verify-face', protect, asyncHandler(async (req, res) => {
+  const VerificationSession = require('../models/VerificationSession');
+  const { verifyBiometrics } = require('../services/faceVerificationService');
+  const { sessionId, selfieImage, secondaryPoseImage, awsLivenessSessionId } = req.body;
+
+  if (!sessionId) {
+    res.status(400);
+    throw new Error('Verification session ID is required.');
+  }
+
+  // 1. Session lookup and replay verification
+  const session = await VerificationSession.findOne({
+    sessionId,
+    userId: req.user._id,
+    used: false,
+    expiresAt: { $gt: new Date() }
+  });
+
+  if (!session) {
+    res.status(400);
+    return res.json({
+      success: false,
+      isVerified: false,
+      status: 'EXPIRED_OR_INVALID_SESSION',
+      reason: 'Verification session is invalid, expired, or already used. Please start a new scan.'
+    });
+  }
+
+  // Immediately consume session to prevent replay attacks
+  session.used = true;
+  session.attempts += 1;
+  session.status = 'IN_PROGRESS';
+  await session.save();
+
+  // 2. Fetch authoritative reference photos strictly from DB
+  const dbUser = await User.findById(req.user._id).select('photos name isVerified');
+  const referencePhotos = (dbUser?.photos || []).filter(
+    p => p && typeof p === 'string' && !p.includes('googleusercontent.com') && !p.includes('gravatar.com') && p.length > 20
+  );
 
   if (referencePhotos.length === 0) {
     req.user.isVerified = false;
     req.user.verificationStatus = 'FAILED';
     await req.user.save();
+
+    session.status = 'FAILED';
+    session.failureReason = 'No authoritative profile photos found on server.';
+    await session.save();
+
     return res.json({
       success: false,
       isVerified: false,
@@ -621,35 +757,53 @@ router.post('/verify-face', protect, asyncHandler(async (req, res) => {
     });
   }
 
-  const verificationResult = await verifyFaceBiometrics({
+  // 3. Execute authoritative biometric verification
+  const verificationResult = await verifyBiometrics({
+    session,
     selfieImage,
     secondaryPoseImage,
     referencePhotos,
-    userName: req.user.name
+    awsLivenessSessionId: awsLivenessSessionId || session.awsSessionId
   });
 
-  const method = 'aws_rekognition';
+  // 4. Update session audit record
+  session.livenessPassed = verificationResult.livenessPassed === true;
+  session.faceMatchPassed = verificationResult.faceMatchPassed === true;
+  session.similarityScore = verificationResult.similarityScore || null;
+  session.status = verificationResult.isVerified ? 'SUCCEEDED' : 'FAILED';
+  session.failureReason = verificationResult.isVerified ? null : verificationResult.reason;
+  await session.save();
 
-  if (verificationResult.isVerified) {
+  // 5. Server-authoritative user update (fail-closed)
+  const method = session.challengeType === 'aws_face_liveness' ? 'aws_face_liveness' : 'aws_rekognition_liveness_and_compare';
+
+  if (verificationResult.isVerified === true) {
     req.user.isVerified = true;
     req.user.verificationStatus = 'VERIFIED';
     req.user.verificationMethod = method;
-    req.user.matchScore = verificationResult.matchScore || 0.95;
+    req.user.verificationScore = verificationResult.similarityScore;
+    req.user.matchScore = verificationResult.similarityScore;
+    req.user.verificationSessionId = sessionId;
+    req.user.verificationVersion = '2.0_rekognition';
     req.user.verifiedAt = new Date();
     await req.user.save();
   } else {
     req.user.isVerified = false;
-    req.user.verificationStatus = verificationResult.status || 'FAILED';
+    req.user.verificationStatus = 'FAILED';
     req.user.verificationMethod = method;
-    req.user.matchScore = verificationResult.matchScore || 0;
+    req.user.verificationScore = verificationResult.similarityScore || 0;
+    req.user.matchScore = verificationResult.similarityScore || 0;
+    req.user.verificationSessionId = sessionId;
     await req.user.save();
   }
 
   res.json({
-    success: verificationResult.isVerified,
-    isVerified: req.user.isVerified,
+    success: verificationResult.isVerified === true,
+    isVerified: req.user.isVerified === true,
     status: verificationResult.status || (req.user.isVerified ? 'VERIFIED' : 'FAILED'),
-    reason: verificationResult.reason || (req.user.isVerified ? 'Verification passed successfully.' : 'Face verification failed.')
+    similarityScore: verificationResult.similarityScore || null,
+    similarityPercentage: verificationResult.similarityPercentage || null,
+    reason: verificationResult.reason || (req.user.isVerified ? 'Biometric identity verified successfully.' : 'Face verification failed.')
   });
 }));
 
