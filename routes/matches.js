@@ -174,6 +174,11 @@ router.get('/recommendations', protect, asyncHandler(async (req, res) => {
     throw new Error('User not found');
   }
 
+  // If user account is paused, pause new discovery flow
+  if (currentUser.isPaused) {
+    return res.json([]);
+  }
+
   const { minScore, elements, minAge, maxAge, interests, maxDistance, heightMin, heightMax, mulank, sign, zodiacSign, minGunas } = req.query;
   
   // Find users who have blocked the current user
@@ -448,6 +453,15 @@ router.post('/like', protect, asyncHandler(async (req, res) => {
     throw new Error('Target user not found');
   }
 
+  // Block sending likes if account is currently paused
+  if (currentUser.isPaused) {
+    return res.status(400).json({
+      error: 'ACCOUNT_PAUSED',
+      isPaused: true,
+      message: 'Your account is currently paused. Please unpause your account to send likes to new profiles.'
+    });
+  }
+
   const permissions = getUserTierPermissions(currentUser);
 
   // Check calendar-day daily swipe limit
@@ -565,6 +579,15 @@ router.post('/superlike', protect, asyncHandler(async (req, res) => {
   if (!targetUser) {
     res.status(404);
     throw new Error('Target user not found');
+  }
+
+  // Block sending superlikes if account is currently paused
+  if (currentUser.isPaused) {
+    return res.status(400).json({
+      error: 'ACCOUNT_PAUSED',
+      isPaused: true,
+      message: 'Your account is currently paused. Please unpause your account to send superlikes to new profiles.'
+    });
   }
 
   const permissions = getUserTierPermissions(currentUser);
