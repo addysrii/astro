@@ -1,6 +1,6 @@
-const jwt = require('jsonwebtoken');
 const asyncHandler = require('express-async-handler');
 const User = require('../models/User');
+const { verifyToken } = require('../config/jwt');
 
 const protect = asyncHandler(async (req, res, next) => {
   let token;
@@ -13,7 +13,7 @@ const protect = asyncHandler(async (req, res, next) => {
     throw new Error('Not authorized, token missing');
   }
   try {
-    const decoded = jwt.verify(token, process.env.JWT_SECRET || 'aditya');
+    const decoded = verifyToken(token);
     const user = await User.findById(decoded.id).select('-password');
     if (!user) {
       res.status(401);

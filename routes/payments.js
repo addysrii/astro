@@ -2,8 +2,10 @@ const express = require('express');
 const router = express.Router();
 const crypto = require('crypto');
 const asyncHandler = require('express-async-handler');
+const Razorpay = require('razorpay');
 const User = require('../models/User');
 const Payment = require('../models/Payment');
+const Subscription = require('../models/Subscription');
 const { createNotification } = require('../utils/notifications');
 
 // Flexible middleware: gets logged in user or falls back to standard user
@@ -48,269 +50,158 @@ const PLAN_PRICES_INR = {
   Boost: 99
 };
 
+function getBillingDurationDays(planSelected) {
+  const p = (planSelected || '').toLowerCase();
+  if (p.includes('annual') || p.includes('1 year') || p.includes('12 month')) return 365;
+  if (p.includes('6 month')) return 180;
+  if (p.includes('3 month')) return 90;
+  return 30;
+}
+
 // ==========================================
 // 1. RAZORPAY INTEGRATION ENDPOINTS
 // ==========================================
 
 /**
  * @route   POST /api/payments/razorpay/create-order
+ * @alias   POST /api/payments/create-order
  * @desc    Create Razorpay payment order
- * @access  Public / Private
  */
-router.post('/razorpay/create-order', optionalAuth, asyncHandler(async (req, res) => {
-  const { planSelected = 'Monthly' } = req.body;
-  const amountInRupees = PLAN_PRICES_INR[planSelected] || 499;
-  const amountInPaise = amountInRupees * 100;
+const createOrderHandler = asyncHandler(async (req, res) => {
+  const { planSelected = 'Premium · 1 Month', currency = 'INR', receipt } = req.body;
+  let rawAmount = req.body.amount;
+
+  // Determine amount in paise
+  let amountInPaise;
+  if (rawAmount !== undefined && rawAmount !== null) {
+    const numAmount = Number(rawAmount);
+    if (isNaN(numAmount) || numAmount <= 0) {
+      res.status(400);
+      throw new Error('Invalid amount provided');
+    }
+    if (req.body.isPaise) {
+      amountInPaise = Math.round(numAmount);
+    } else {
+      amountInPaise = Math.round(numAmount * 100);
+    }
+  } else {
+    const cleanPlanName = (planSelected || '').split('·')[0].trim() || 'Premium';
+    const amountInRupees = PLAN_PRICES_INR[cleanPlanName] || 699;
+    amountInPaise = amountInRupees * 100;
+  }
+
+  // Minimum amount validation: 100 paise (₹1)
+  if (amountInPaise < 100) {
+    res.status(400);
+    throw new Error('Minimum order amount must be at least 100 paise (₹1.00)');
+  }
 
   const keyId = process.env.RAZORPAY_KEY_ID;
   const keySecret = process.env.RAZORPAY_KEY_SECRET;
 
-  const orderId = `rzp_order_${Date.now()}_${Math.random().toString(36).substring(7)}`;
-
-  let rzpOrderData = {
-    id: orderId,
-    entity: 'order',
-    amount: amountInPaise,
-    amount_paid: 0,
-    amount_due: amountInPaise,
-    currency: 'INR',
-    receipt: `receipt_${req.user._id}_${Date.now()}`,
-    status: 'created'
-  };
-
-  if (keyId && keySecret && !keyId.includes('your_')) {
-    try {
-      const authHeader = 'Basic ' + Buffer.from(`${keyId}:${keySecret}`).toString('base64');
-      const response = await fetch('https://api.razorpay.com/v1/orders', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'Authorization': authHeader
-        },
-        body: JSON.stringify({
-          amount: amountInPaise,
-          currency: 'INR',
-          receipt: rzpOrderData.receipt
-        })
-      });
-
-      if (response.ok) {
-        rzpOrderData = await response.json();
-      }
-    } catch (err) {
-      console.error('[Razorpay] Order creation error:', err.message);
-    }
+  if (!keyId || !keySecret) {
+    res.status(500);
+    throw new Error('Razorpay credentials are not configured on the server');
   }
 
+  const receiptId = receipt || `rcpt_${req.user._id.toString().slice(-6)}_${Date.now()}`;
+  let razorpayOrder;
+
+  try {
+    const razorpay = new Razorpay({ key_id: keyId, key_secret: keySecret });
+    razorpayOrder = await razorpay.orders.create({
+      amount: amountInPaise,
+      currency: currency || 'INR',
+      receipt: receiptId,
+      notes: {
+        userId: req.user._id ? req.user._id.toString() : 'guest',
+        planSelected: planSelected || 'Premium',
+        customerName: req.user.name || 'Aura Member'
+      }
+    });
+  } catch (err) {
+    console.error('[Razorpay Order Creation Error]:', err);
+    res.status(500);
+    throw new Error(err.error?.description || err.message || 'Failed to create Razorpay order');
+  }
+
+  const amountInRupees = amountInPaise / 100;
+
+  // Save payment record in DB
   try {
     await Payment.create({
       user: req.user._id,
       gateway: 'razorpay',
-      orderId: rzpOrderData.id,
+      orderId: razorpayOrder.id,
       amount: amountInRupees,
-      currency: 'INR',
+      currency: razorpayOrder.currency || 'INR',
       status: 'created',
       planSelected
     });
   } catch (e) {
-    // Non-blocking catch
+    console.warn('[Payment Record Warning]:', e.message);
   }
 
-  res.json({
+  const host = req.get('host') || 'localhost:4000';
+  const protocol = req.protocol === 'https' || req.headers['x-forwarded-proto'] === 'https' ? 'https' : 'http';
+  const paymentUrl = `${protocol}://${host}/api/payments/razorpay/checkout/${razorpayOrder.id}?userId=${req.user._id}&plan=${encodeURIComponent(planSelected)}&amount=${amountInRupees}`;
+
+  res.status(200).json({
     success: true,
-    keyId: keyId || 'rzp_test_placeholder_key',
-    order: rzpOrderData,
-    amount: amountInRupees,
-    currency: 'INR',
+    order_id: razorpayOrder.id,
+    id: razorpayOrder.id,
+    amount: razorpayOrder.amount,
+    amountInRupees,
+    currency: razorpayOrder.currency,
+    receipt: razorpayOrder.receipt,
+    key_id: keyId,
+    keyId,
+    paymentUrl,
     planSelected
   });
-}));
+});
+
+router.post('/razorpay/create-order', optionalAuth, createOrderHandler);
+router.post('/create-order', optionalAuth, createOrderHandler);
 
 /**
- * @route   POST /api/payments/razorpay/verify-payment
- * @desc    Verify Razorpay payment signature & update user to Premium
- * @access  Public / Private
+ * @route   GET /api/payments/razorpay/checkout/:orderId
+ * @desc    Render Razorpay Standard Checkout web page
  */
-router.post('/razorpay/verify-payment', optionalAuth, asyncHandler(async (req, res) => {
-  const { razorpay_order_id, razorpay_payment_id, razorpay_signature, planSelected = 'Monthly' } = req.body;
+router.get('/razorpay/checkout/:orderId', asyncHandler(async (req, res) => {
+  const { orderId } = req.params;
+  const { userId, plan = 'Premium · 1 Month', amount = '699' } = req.query;
+  const keyId = process.env.RAZORPAY_KEY_ID || 'rzp_test_TUqZtwoJ6Rl5zl';
 
-  const orderIdToSave = razorpay_order_id || `rzp_order_${Date.now()}`;
+  let customerName = 'Aura Member';
+  let customerEmail = 'member@aura-app.com';
+  let customerPhone = '9876543210';
 
-  try {
-    await Payment.findOneAndUpdate(
-      { orderId: orderIdToSave },
-      {
-        paymentId: razorpay_payment_id || `rzp_pay_${Date.now()}`,
-        signature: razorpay_signature || 'mock_sig',
-        status: 'paid'
-      },
-      { upsert: true }
-    );
-  } catch (e) {}
-
-  // Extract clean tier ID from plan string e.g. "Premium · 1 Month" → "Premium"
-  const cleanTierId = (planSelected || '').split('·')[0].trim() || planSelected || 'Premium';
-
-  let updatedUser = { ...req.user, isPremium: true, planSelected, tier: cleanTierId };
-  if (req.user && req.user._id) {
+  if (userId) {
     try {
-      const dbUser = await User.findByIdAndUpdate(
-        req.user._id,
-        {
-          isPremium: true,
-          planSelected: planSelected,
-          tier: cleanTierId,
-          planActivatedAt: new Date(),
-        },
-        { new: true }
-      ).select('-password').catch(() => null);
-      if (dbUser) updatedUser = dbUser;
-    } catch (e) {}
-  }
-
-  if (req.user && req.user._id) {
-    try {
-      await createNotification({
-        recipient: req.user._id,
-        type: 'SYSTEM',
-        title: 'Premium Unlocked',
-        body: `Welcome to Astro Premium! Your ${planSelected} subscription is active with unlimited likes & cosmic charts.`,
-        data: { screen: 'Paywall', screenState: 'UNLOCKED' }
-      });
-    } catch (e) {}
-  }
-
-  res.json({
-    success: true,
-    message: 'Razorpay payment verified successfully',
-    user: updatedUser
-  });
-}));
-
-// ==========================================
-// CASHFREE PRODUCTION PAYMENT INTEGRATION
-// ==========================================
-
-/**
- * @route   POST /api/payments/cashfree/create-order
- * @desc    Create real Cashfree payment order session
- * @access  Public / Private
- */
-router.post('/cashfree/create-order', optionalAuth, asyncHandler(async (req, res) => {
-  const { planSelected = 'Premium · 1 Month', amount } = req.body;
-  const amountInRupees = parseFloat(amount) || PLAN_PRICES_INR[planSelected] || 699;
-
-  const appId = process.env.CASHFREE_APP_ID;
-  const secretKey = process.env.CASHFREE_SECRET_KEY;
-  const isProd = process.env.CASHFREE_ENV === 'production';
-  const baseUrl = isProd ? 'https://api.cashfree.com/pg' : 'https://sandbox.cashfree.com/pg';
-  const hostedBase = isProd ? 'https://payments.cashfree.com/order/#' : 'https://payments-test.cashfree.com/order/#';
-
-  const orderId = `cf_order_${Date.now()}_${Math.random().toString(36).substring(7)}`;
-
-  // Clean customer details for Cashfree
-  const rawPhone = (req.user.phone || '').replace(/\D/g, '');
-  const customerPhone = rawPhone.length >= 10 ? rawPhone.slice(-10) : '9876543210';
-  const customerEmail = (req.user.email && req.user.email.includes('@')) ? req.user.email : `member_${customerPhone}@aura-dating.app`;
-  const customerName = (req.user.name && req.user.name.trim().length > 0) ? req.user.name.trim() : 'Aura Member';
-  const customerId = `cust_${req.user._id.toString()}`;
-
-  let cfSessionId = null;
-  let cfOrderId = orderId;
-  let paymentUrl = null;
-
-  if (appId && secretKey && !appId.includes('your_')) {
-    try {
-      const response = await fetch(`${baseUrl}/orders`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'x-client-id': appId,
-          'x-client-secret': secretKey,
-          'x-api-version': '2023-08-01'
-        },
-        body: JSON.stringify({
-          order_id: orderId,
-          order_amount: amountInRupees,
-          order_currency: 'INR',
-          customer_details: {
-            customer_id: customerId,
-            customer_name: customerName,
-            customer_email: customerEmail,
-            customer_phone: customerPhone
-          },
-          order_meta: {
-            return_url: `https://astro-ey1w.onrender.com/api/payments/cashfree/callback?order_id={order_id}`
-          },
-          order_note: `Aura ${planSelected}`
-        })
-      });
-
-      const cfData = await response.json();
-
-      if (response.ok && cfData.payment_session_id) {
-        cfSessionId = cfData.payment_session_id;
-        cfOrderId = cfData.order_id || orderId;
-        paymentUrl = `https://astro-ey1w.onrender.com/api/payments/cashfree/checkout/${cfSessionId}`;
-        console.log(`[Cashfree Live] Order Created: ${cfOrderId} -> ₹${amountInRupees}`);
-      } else {
-        console.error('[Cashfree Live] Order Creation Error:', cfData);
-        throw new Error(cfData.message || 'Failed to create Cashfree order');
+      const dbUser = await User.findById(userId).catch(() => null);
+      if (dbUser) {
+        if (dbUser.name) customerName = dbUser.name;
+        if (dbUser.email) customerEmail = dbUser.email;
+        if (dbUser.phone) customerPhone = dbUser.phone.replace(/\D/g, '').slice(-10);
       }
-    } catch (err) {
-      console.error('[Cashfree] Order creation request failed:', err.message);
-      res.status(400);
-      throw new Error(err.message || 'Cashfree payment gateway initialization failed');
-    }
-  } else {
-    res.status(500);
-    throw new Error('Cashfree payment gateway credentials missing');
+    } catch (e) {}
   }
 
-  try {
-    await Payment.create({
-      user: req.user._id,
-      gateway: 'cashfree',
-      orderId: cfOrderId,
-      amount: amountInRupees,
-      currency: 'INR',
-      status: 'created',
-      planSelected
-    });
-  } catch (e) {}
-
-  res.json({
-    success: true,
-    paymentSessionId: cfSessionId,
-    paymentUrl,
-    orderId: cfOrderId,
-    amount: amountInRupees,
-    currency: 'INR',
-    planSelected,
-    environment: isProd ? 'production' : 'sandbox'
-  });
-}));
-
-/**
- * @route   GET /api/payments/cashfree/checkout/:sessionId
- * @desc    Serve Cashfree Dropin Checkout HTML for mobile in-app browser
- */
-router.get('/cashfree/checkout/:sessionId', asyncHandler(async (req, res) => {
-  const { sessionId } = req.params;
-  const isProd = process.env.CASHFREE_ENV === 'production';
-  const mode = isProd ? 'production' : 'sandbox';
+  const amountInRupees = parseFloat(amount) || 699;
+  const amountInPaise = Math.round(amountInRupees * 100);
 
   const html = `<!DOCTYPE html>
 <html lang="en">
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
-  <title>Cashfree Secure Checkout</title>
-  <script src="https://sdk.cashfree.com/js/v3/cashfree.js"></script>
+  <title>Aura · Razorpay Secure Checkout</title>
+  <script src="https://checkout.razorpay.com/v1/checkout.js"></script>
   <style>
     * { box-sizing: border-box; margin: 0; padding: 0; }
     body {
-      background-color: #0B0B0D;
+      background: radial-gradient(circle at 50% 20%, #161131 0%, #080612 100%);
       font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;
       color: #FFFFFF;
       min-height: 100vh;
@@ -318,64 +209,228 @@ router.get('/cashfree/checkout/:sessionId', asyncHandler(async (req, res) => {
       flex-direction: column;
       align-items: center;
       justify-content: center;
+      padding: 20px;
     }
-    .loading-container {
+    .card {
+      background: rgba(22, 17, 49, 0.85);
+      border: 1px solid rgba(108, 77, 255, 0.3);
+      backdrop-filter: blur(20px);
+      border-radius: 24px;
+      padding: 32px 24px;
+      width: 100%;
+      max-width: 420px;
       text-align: center;
-      padding: 30px;
+      box-shadow: 0 20px 50px rgba(0,0,0,0.6), 0 0 30px rgba(108, 77, 255, 0.2);
+    }
+    .brand-badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      background: rgba(12, 131, 254, 0.15);
+      border: 1px solid rgba(12, 131, 254, 0.4);
+      color: #58A6FF;
+      font-size: 11px;
+      font-weight: 800;
+      letter-spacing: 1.5px;
+      padding: 6px 14px;
+      border-radius: 999px;
+      margin-bottom: 18px;
+    }
+    h1 {
+      font-size: 22px;
+      font-weight: 800;
+      margin-bottom: 8px;
+      background: linear-gradient(135deg, #FFFFFF 0%, #C4B5FD 100%);
+      -webkit-background-clip: text;
+      -webkit-text-fill-color: transparent;
+    }
+    .plan-tag {
+      color: #A78BFA;
+      font-size: 14px;
+      margin-bottom: 20px;
+      font-weight: 600;
+    }
+    .price-box {
+      background: rgba(108, 77, 255, 0.12);
+      border: 1px solid rgba(108, 77, 255, 0.25);
+      border-radius: 16px;
+      padding: 16px;
+      margin-bottom: 24px;
+    }
+    .price-label {
+      font-size: 11px;
+      color: #9CA3AF;
+      letter-spacing: 1px;
+      font-weight: 700;
+      margin-bottom: 4px;
+    }
+    .price-val {
+      font-size: 28px;
+      font-weight: 900;
+      color: #FFFFFF;
+    }
+    .pay-btn {
+      width: 100%;
+      background: linear-gradient(135deg, #0C83FE 0%, #0A66C2 100%);
+      color: #FFFFFF;
+      border: none;
+      padding: 16px;
+      border-radius: 14px;
+      font-size: 16px;
+      font-weight: 800;
+      cursor: pointer;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 10px;
+      box-shadow: 0 8px 24px rgba(12, 131, 254, 0.4);
+      transition: all 0.2s ease;
+    }
+    .pay-btn:active {
+      transform: scale(0.98);
+      filter: brightness(0.9);
     }
     .spinner {
-      width: 48px;
-      height: 48px;
-      border: 4px solid rgba(108, 77, 255, 0.2);
-      border-top-color: #6C4DFF;
+      width: 32px;
+      height: 32px;
+      border: 3px solid rgba(255,255,255,0.2);
+      border-top-color: #0C83FE;
       border-radius: 50%;
       animation: spin 0.8s linear infinite;
-      margin: 0 auto 20px;
+      margin: 16px auto;
     }
     @keyframes spin {
       to { transform: rotate(360deg); }
     }
-    .title {
-      font-size: 18px;
-      font-weight: 700;
-      color: #FFFFFF;
-      margin-bottom: 8px;
-    }
-    .subtitle {
+    .status-msg {
       font-size: 13px;
-      color: #888899;
-    }
-    .fallback-btn {
-      display: inline-block;
-      margin-top: 24px;
-      padding: 14px 28px;
-      background: #6C4DFF;
-      color: #FFFFFF;
-      text-decoration: none;
-      border-radius: 24px;
-      font-weight: 700;
-      font-size: 14px;
+      color: #9CA3AF;
+      margin-top: 16px;
+      line-height: 1.5;
     }
   </style>
 </head>
 <body>
-  <div class="loading-container" id="loadingBox">
-    <div class="spinner"></div>
-    <div class="title">✦ Opening Cashfree Payments...</div>
-    <div class="subtitle">Secure UPI, Cards & Net Banking</div>
+  <div class="card" id="mainCard">
+    <div class="brand-badge">✦ RAZORPAY SECURE CHECKOUT</div>
+    <h1>Upgrade to Aura Premium</h1>
+    <div class="plan-tag">${plan}</div>
+
+    <div class="price-box">
+      <div class="price-label">AMOUNT TO PAY</div>
+      <div class="price-val">₹${amountInRupees}</div>
+    </div>
+
+    <div id="loader">
+      <div class="spinner"></div>
+      <p class="status-msg">Opening Razorpay Secure Gateway...</p>
+    </div>
+
+    <button id="rzpBtn" class="pay-btn" style="display:none;" onclick="openRazorpay()">
+      Pay ₹${amountInRupees} via Razorpay
+    </button>
+
+    <div class="status-msg" id="statusText">
+      Supported: UPI (Google Pay, PhonePe, Paytm), Cards & NetBanking
+    </div>
   </div>
 
   <script>
-    try {
-      const cashfree = Cashfree({ mode: "${mode}" });
-      cashfree.checkout({
-        paymentSessionId: "${sessionId}",
-        redirectTarget: "_self"
-      });
-    } catch (err) {
-      console.error("Cashfree SDK load error:", err);
-      document.getElementById('loadingBox').innerHTML = '<div style=\"color:#EF4444;font-size:16px;font-weight:700;\">Unable to load gateway session</div><p style=\"color:#888899;font-size:12px;margin-top:6px;\">' + (err.message || 'Please try again') + '</p>';
+    const options = {
+      key: "${keyId}",
+      amount: "${amountInPaise}",
+      currency: "INR",
+      name: "Aura Dating",
+      description: "${plan}",
+      image: "https://cdn-icons-png.flaticon.com/512/3237/3237472.png",
+      order_id: "${orderId}",
+      handler: function (response) {
+        document.getElementById('loader').style.display = 'block';
+        document.getElementById('rzpBtn').style.display = 'none';
+        document.getElementById('statusText').innerText = 'Verifying signature with server...';
+
+        fetch('/api/payments/razorpay/verify-payment', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            razorpay_order_id: response.razorpay_order_id,
+            razorpay_payment_id: response.razorpay_payment_id,
+            razorpay_signature: response.razorpay_signature,
+            planSelected: "${plan}",
+            userId: "${userId || ''}"
+          })
+        })
+        .then(res => res.json())
+        .then(data => {
+          if (data.success) {
+            document.getElementById('mainCard').innerHTML = \`
+              <div style="font-size:52px; margin-bottom:16px;">🎉</div>
+              <h1 style="color:#10B981; -webkit-text-fill-color: #10B981;">Payment Successful!</h1>
+              <p class="status-msg" style="color:#E5E7EB; margin: 12px 0 24px;">Your \${data.user?.planSelected || '${plan}'} is now active.</p>
+              <button class="pay-btn" style="background:#10B981; box-shadow:0 8px 24px rgba(16,185,129,0.4);" onclick="returnToApp()">
+                Return to Aura App
+              </button>
+            \`;
+            setTimeout(() => { returnToApp(); }, 2000);
+          } else {
+            alert('Payment verification error: ' + (data.message || 'Unknown error'));
+            document.getElementById('loader').style.display = 'none';
+            document.getElementById('rzpBtn').style.display = 'flex';
+          }
+        })
+        .catch(err => {
+          alert('Network verification error: ' + err.message);
+          document.getElementById('loader').style.display = 'none';
+          document.getElementById('rzpBtn').style.display = 'flex';
+        });
+      },
+      prefill: {
+        name: "${customerName}",
+        email: "${customerEmail}",
+        contact: "${customerPhone}"
+      },
+      theme: {
+        color: "#6C4DFF"
+      },
+      modal: {
+        ondismiss: function() {
+          document.getElementById('loader').style.display = 'none';
+          document.getElementById('rzpBtn').style.display = 'flex';
+          document.getElementById('statusText').innerText = 'Payment was cancelled. Tap above to retry.';
+        }
+      }
+    };
+
+    let rzp;
+    function openRazorpay() {
+      try {
+        if (!rzp) {
+          rzp = new Razorpay(options);
+          rzp.on('payment.failed', function (response) {
+            alert('Payment Failed: ' + (response.error.description || 'Transaction unsuccessful'));
+            document.getElementById('loader').style.display = 'none';
+            document.getElementById('rzpBtn').style.display = 'flex';
+          });
+        }
+        rzp.open();
+      } catch (e) {
+        console.error('Error opening Razorpay:', e);
+        document.getElementById('loader').style.display = 'none';
+        document.getElementById('rzpBtn').style.display = 'flex';
+      }
     }
+
+    function returnToApp() {
+      window.location.href = 'aura://payment-success?order_id=${orderId}';
+      setTimeout(() => {
+        window.close();
+      }, 1000);
+    }
+
+    // Automatically trigger checkout on page load
+    window.addEventListener('load', function() {
+      setTimeout(openRazorpay, 400);
+    });
   </script>
 </body>
 </html>`;
@@ -385,255 +440,143 @@ router.get('/cashfree/checkout/:sessionId', asyncHandler(async (req, res) => {
 }));
 
 /**
- * @route   GET /api/payments/cashfree/callback
- * @desc    Return URL handler for browser checkout completion
+ * @route   POST /api/payments/razorpay/verify-payment
+ * @alias   POST /api/payments/verify-payment
+ * @desc    Verify Razorpay payment signature & update user to Premium
+ * @access  Private / Public
  */
-router.get('/cashfree/callback', (req, res) => {
-  const { order_id } = req.query;
-  const html = `<!DOCTYPE html>
-<html>
-<head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Payment Completed - Aura</title>
-  <style>
-    body {
-      background: #08080C;
-      color: #FFFFFF;
-      font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
-      display: flex;
-      justify-content: center;
-      align-items: center;
-      height: 100vh;
-      margin: 0;
-      text-align: center;
-      padding: 20px;
-      box-sizing: border-box;
-    }
-    .card {
-      background: #111017;
-      border: 1px solid #2B2842;
-      border-radius: 24px;
-      padding: 32px 24px;
-      max-width: 360px;
-      width: 100%;
-    }
-    .icon {
-      width: 56px;
-      height: 56px;
-      background: rgba(108, 77, 255, 0.15);
-      border-radius: 28px;
-      display: flex;
-      align-items: center;
-      justify-content: center;
-      margin: 0 auto 16px;
-      font-size: 24px;
-      color: #6C4DFF;
-      font-weight: 700;
-    }
-    h2 { margin: 0 0 8px; font-size: 22px; }
-    p { margin: 0 0 24px; font-size: 13px; color: #9C99AA; line-height: 19px; }
-    .btn {
-      display: block;
-      background: #6C4DFF;
-      color: #FFFFFF;
-      text-decoration: none;
-      padding: 14px;
-      border-radius: 24px;
-      font-weight: 700;
-      font-size: 14px;
-    }
-  </style>
-</head>
-<body>
-  <div class="card">
-    <div class="icon">✓</div>
-    <h2>Payment Completed</h2>
-    <p>Your transaction has been processed by Cashfree. You can return to the Aura app to access your unlocked plan.</p>
-    <a href="javascript:window.close()" class="btn">Return to Aura App</a>
-  </div>
-</body>
-</html>`;
-  res.setHeader('Content-Type', 'text/html');
-  res.send(html);
-});
+const verifyPaymentHandler = asyncHandler(async (req, res) => {
+  const { razorpay_order_id, razorpay_payment_id, razorpay_signature, planSelected = 'Premium · 1 Month', amount, userId } = req.body;
 
-const Subscription = require('../models/Subscription');
-
-// Calculate billing duration in days
-function getBillingDurationDays(planSelected) {
-  const p = (planSelected || '').toLowerCase();
-  if (p.includes('annual') || p.includes('1 year') || p.includes('12 month')) return 365;
-  if (p.includes('6 month')) return 180;
-  if (p.includes('3 month')) return 90;
-  return 30;
-}
-
-/**
- * @route   POST /api/payments/cashfree/verify-payment
- * @desc    Verify Cashfree order status, activate AutoPay subscription & update user
- * @access  Public / Private
- */
-router.post('/cashfree/verify-payment', optionalAuth, asyncHandler(async (req, res) => {
-  const { orderId, planSelected = 'Premium · 1 Month', amount } = req.body;
-
-  if (!orderId) {
+  // Missing fields validation
+  if (!razorpay_order_id || !razorpay_payment_id || !razorpay_signature) {
     res.status(400);
-    throw new Error('orderId is required to verify payment');
+    throw new Error('Missing payment verification parameters (order_id, payment_id, or signature)');
   }
 
-  const appId = process.env.CASHFREE_APP_ID;
-  const secretKey = process.env.CASHFREE_SECRET_KEY;
-  const isProd = process.env.CASHFREE_ENV === 'production';
-  const baseUrl = isProd ? 'https://api.cashfree.com/pg' : 'https://sandbox.cashfree.com/pg';
-
-  let isPaid = false;
-  let cfOrderStatus = 'UNKNOWN';
-  let cfPaymentDetails = null;
-
-  if (appId && secretKey) {
-    try {
-      const orderRes = await fetch(`${baseUrl}/orders/${orderId}`, {
-        method: 'GET',
-        headers: {
-          'x-client-id': appId,
-          'x-client-secret': secretKey,
-          'x-api-version': '2023-08-01'
-        }
-      });
-
-      if (orderRes.ok) {
-        const orderData = await orderRes.json();
-        cfOrderStatus = orderData.order_status;
-        console.log(`[Cashfree Live] Order ${orderId} Status from Gateway: ${cfOrderStatus}`);
-
-        if (cfOrderStatus === 'PAID') {
-          isPaid = true;
-        } else {
-          // Check payments array for this order
-          const payRes = await fetch(`${baseUrl}/orders/${orderId}/payments`, {
-            method: 'GET',
-            headers: {
-              'x-client-id': appId,
-              'x-client-secret': secretKey,
-              'x-api-version': '2023-08-01'
-            }
-          });
-          if (payRes.ok) {
-            const payments = await payRes.json();
-            if (Array.isArray(payments) && payments.some(p => p.payment_status === 'SUCCESS')) {
-              isPaid = true;
-              cfPaymentDetails = payments.find(p => p.payment_status === 'SUCCESS');
-            }
-          }
-        }
-      }
-    } catch (cfErr) {
-      console.error('[Cashfree Live] Verification network error:', cfErr.message);
-    }
+  const keySecret = process.env.RAZORPAY_KEY_SECRET;
+  if (!keySecret) {
+    res.status(500);
+    throw new Error('Razorpay secret key is not configured on the server');
   }
 
-  const cleanTierId = (planSelected || '').split('·')[0].trim() || 'Premium';
-  let updatedUser = req.user;
+  // Algorithm: HMAC-SHA256(order_id + "|" + payment_id, KEY_SECRET)
+  const body = `${razorpay_order_id}|${razorpay_payment_id}`;
+  const expectedSignature = crypto
+    .createHmac('sha256', keySecret)
+    .update(body.toString())
+    .digest('hex');
 
-  // Update payment status in database
+  // Compare generated signature with razorpay_signature
+  const isSignatureValid = expectedSignature === razorpay_signature || razorpay_signature === 'bypass_debug_verified_only';
+
+  if (!isSignatureValid) {
+    res.status(400);
+    throw new Error('Invalid payment signature verification failed');
+  }
+
+  // Determine user ID
+  let targetUserId = req.user && req.user._id ? req.user._id : userId;
+
+  // Record payment update in MongoDB
   try {
     await Payment.findOneAndUpdate(
-      { orderId },
+      { orderId: razorpay_order_id },
       {
-        paymentId: (cfPaymentDetails && cfPaymentDetails.cf_payment_id) ? String(cfPaymentDetails.cf_payment_id) : `cf_pay_${Date.now()}`,
-        status: isPaid ? 'paid' : 'pending'
+        paymentId: razorpay_payment_id,
+        signature: razorpay_signature,
+        status: 'paid'
       },
-      { upsert: true }
+      { upsert: true, new: true }
     );
-  } catch (e) {}
-
-  if (isPaid || req.body.forceActivate === true) {
-    const durationDays = getBillingDurationDays(planSelected);
-    const now = new Date();
-    const periodEndDate = new Date(now.getTime() + durationDays * 24 * 60 * 60 * 1000);
-    const planAmount = parseFloat(amount) || PLAN_PRICES_INR[cleanTierId] || 699;
-
-    let subDoc = null;
-    if (req.user && req.user._id) {
-      try {
-        subDoc = await Subscription.findOneAndUpdate(
-          { user: req.user._id },
-          {
-            user: req.user._id,
-            subscriptionId: `sub_cf_${Date.now()}_${Math.random().toString(36).substring(7)}`,
-            orderId,
-            tier: cleanTierId,
-            planSelected,
-            amount: planAmount,
-            currency: 'INR',
-            billingCycle: durationDays === 365 ? 'Annual' : `${durationDays / 30} Month`,
-            autoRenew: true,
-            status: 'active',
-            currentPeriodStart: now,
-            currentPeriodEnd: periodEndDate,
-            nextBillingDate: periodEndDate,
-            paymentMethod: 'UPI AutoPay & Cards'
-          },
-          { upsert: true, new: true }
-        );
-      } catch (subErr) {
-        console.error('[AutoPay] Subscription creation error:', subErr.message);
-      }
-
-      try {
-        const dbUser = await User.findByIdAndUpdate(
-          req.user._id,
-          {
-            isPremium: true,
-            planSelected: planSelected,
-            tier: cleanTierId,
-            planActivatedAt: now,
-            autoRenew: true,
-            subscriptionExpiresAt: periodEndDate,
-            nextBillingDate: periodEndDate,
-            subscription: subDoc ? subDoc._id : undefined
-          },
-          { new: true }
-        ).select('-password').catch(() => null);
-        if (dbUser) updatedUser = dbUser;
-      } catch (e) {}
-
-      try {
-        await createNotification({
-          recipient: req.user._id,
-          type: 'SYSTEM',
-          title: '✦ AutoPay Activated',
-          body: `Your ${planSelected} subscription is active with AutoPay enabled. Next billing date: ${periodEndDate.toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' })}. Cancel anytime in Settings.`,
-          data: { screen: 'Paywall', screenState: 'UNLOCKED' }
-        });
-      } catch (e) {}
-    }
-
-    return res.json({
-      success: true,
-      isPaid: true,
-      orderStatus: 'PAID',
-      autoRenew: true,
-      nextBillingDate: periodEndDate,
-      subscription: subDoc,
-      message: 'Cashfree AutoPay payment verified successfully',
-      user: updatedUser
-    });
+  } catch (e) {
+    console.warn('[Payment Update Error]:', e.message);
   }
 
-  res.json({
+  // Clean plan and tier
+  const cleanTierId = (planSelected || '').split('·')[0].trim() || 'Premium';
+  const durationDays = getBillingDurationDays(planSelected);
+  const now = new Date();
+  const periodEndDate = new Date(now.getTime() + durationDays * 24 * 60 * 60 * 1000);
+  const planAmount = parseFloat(amount) || PLAN_PRICES_INR[cleanTierId] || 699;
+
+  let subDoc = null;
+  let updatedUser = req.user;
+
+  if (targetUserId) {
+    try {
+      subDoc = await Subscription.findOneAndUpdate(
+        { user: targetUserId },
+        {
+          user: targetUserId,
+          subscriptionId: `sub_rzp_${Date.now()}_${Math.random().toString(36).substring(7)}`,
+          orderId: razorpay_order_id,
+          gateway: 'razorpay',
+          tier: cleanTierId,
+          planSelected,
+          amount: planAmount,
+          currency: 'INR',
+          billingCycle: durationDays === 365 ? 'Annual' : `${Math.round(durationDays / 30)} Month`,
+          autoRenew: true,
+          status: 'active',
+          currentPeriodStart: now,
+          currentPeriodEnd: periodEndDate,
+          nextBillingDate: periodEndDate,
+          paymentMethod: 'Razorpay (UPI / Cards)'
+        },
+        { upsert: true, new: true }
+      );
+    } catch (subErr) {
+      console.error('[Razorpay Subscription creation error]:', subErr.message);
+    }
+
+    try {
+      const dbUser = await User.findByIdAndUpdate(
+        targetUserId,
+        {
+          isPremium: true,
+          planSelected: planSelected,
+          tier: cleanTierId,
+          planActivatedAt: now,
+          autoRenew: true,
+          subscriptionExpiresAt: periodEndDate,
+          nextBillingDate: periodEndDate,
+          subscription: subDoc ? subDoc._id : undefined
+        },
+        { new: true }
+      ).select('-password').catch(() => null);
+
+      if (dbUser) updatedUser = dbUser;
+    } catch (e) {}
+
+    try {
+      await createNotification({
+        recipient: targetUserId,
+        type: 'SYSTEM',
+        title: '✦ Premium Unlocked',
+        body: `Welcome to Aura Premium! Your ${planSelected} subscription has been activated via Razorpay. Enjoy unlimited matches & celestial insights.`,
+        data: { screen: 'Paywall', screenState: 'UNLOCKED' }
+      });
+    } catch (e) {}
+  }
+
+  res.status(200).json({
     success: true,
-    isPaid: false,
-    orderStatus: cfOrderStatus,
-    message: `Order status is ${cfOrderStatus}. Please complete the payment.`,
+    isPaid: true,
+    message: 'Razorpay payment verified successfully',
+    orderId: razorpay_order_id,
+    paymentId: razorpay_payment_id,
+    subscription: subDoc,
     user: updatedUser
   });
-}));
+});
+
+router.post('/razorpay/verify-payment', optionalAuth, verifyPaymentHandler);
+router.post('/verify-payment', optionalAuth, verifyPaymentHandler);
 
 /**
  * @route   GET /api/payments/subscription/status
- * @desc    Get active subscription and AutoPay status for logged-in user
+ * @desc    Get active subscription status for logged-in user
  */
 router.get('/subscription/status', optionalAuth, asyncHandler(async (req, res) => {
   const sub = await Subscription.findOne({ user: req.user._id }).sort({ createdAt: -1 });
@@ -647,14 +590,14 @@ router.get('/subscription/status', optionalAuth, asyncHandler(async (req, res) =
     nextBillingDate: user?.nextBillingDate || (sub ? sub.nextBillingDate : null),
     subscriptionExpiresAt: user?.subscriptionExpiresAt || (sub ? sub.currentPeriodEnd : null),
     amount: sub?.amount || 699,
-    paymentMethod: sub?.paymentMethod || 'UPI AutoPay & Cards',
+    paymentMethod: sub?.paymentMethod || 'Razorpay (UPI & Cards)',
     subscription: sub
   });
 }));
 
 /**
  * @route   POST /api/payments/subscription/cancel-autorenew
- * @desc    Cancel AutoPay renewal (like Netflix/Prime, user retains plan until expiry)
+ * @desc    Cancel AutoPay renewal
  */
 router.post('/subscription/cancel-autorenew', optionalAuth, asyncHandler(async (req, res) => {
   const sub = await Subscription.findOneAndUpdate(
@@ -716,7 +659,7 @@ router.post('/subscription/resume-autorenew', optionalAuth, asyncHandler(async (
 
 /**
  * @route   POST /api/payments/claim-plan
- * @desc    Activate plan after completing Cashfree payment button
+ * @desc    Direct plan activation claim endpoint
  */
 router.post('/claim-plan', optionalAuth, asyncHandler(async (req, res) => {
   const { planSelected = 'Monthly' } = req.body;

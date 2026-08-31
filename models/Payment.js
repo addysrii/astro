@@ -9,7 +9,7 @@ const paymentSchema = new mongoose.Schema({
   gateway: {
     type: String,
     enum: ['razorpay', 'cashfree'],
-    required: true
+    default: 'razorpay'
   },
   orderId: {
     type: String,
@@ -37,8 +37,7 @@ const paymentSchema = new mongoose.Schema({
   },
   planSelected: {
     type: String,
-    enum: ['Weekly', 'Monthly', 'Annual', 'Boost'],
-    default: 'Monthly'
+    default: 'Premium'
   },
   meta: {
     type: Object

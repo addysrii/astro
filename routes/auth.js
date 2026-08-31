@@ -1,11 +1,33 @@
 const express = require('express');
 const router = express.Router();
 const bcrypt = require('bcryptjs');
-const jwt = require('jsonwebtoken');
 const asyncHandler = require('express-async-handler');
 const User = require('../models/User');
+const { signToken, verifyToken } = require('../config/jwt');
+const { createRateLimiter } = require('../middleware/rateLimiter');
 const twilio = require('twilio');
+const nodemailer = require('nodemailer');
 
+// Rate Limiters for sensitive endpoints
+const otpSendLimiter = createRateLimiter({
+  windowMs: 15 * 60 * 1000,
+  max: 5,
+  message: 'Too many OTP requests. Please wait 15 minutes before requesting again.'
+});
+
+const otpVerifyLimiter = createRateLimiter({
+  windowMs: 15 * 60 * 1000,
+  max: 10,
+  message: 'Too many verification attempts. Please try again later.'
+});
+
+const loginLimiter = createRateLimiter({
+  windowMs: 15 * 60 * 1000,
+  max: 10,
+  message: 'Too many login attempts. Please wait 15 minutes.'
+});
+
+// Twilio SMS
 const twilioSid = process.env.TWILIO_ACCOUNT_SID;
 const twilioAuthToken = process.env.TWILIO_AUTH_TOKEN;
 const twilioPhoneNumber = process.env.TWILIO_PHONE_NUMBER;
@@ -24,8 +46,6 @@ const msg91SenderId = process.env.MSG91_SENDER_ID || 'ASTROY';
 
 if (msg91AuthKey && msg91TemplateId) {
   console.log('[SMS Service] MSG91 initialized successfully.');
-} else {
-  console.log('[SMS Service] Missing MSG91 environment variables.');
 }
 
 // HSPSMS Configuration
@@ -36,25 +56,11 @@ const hspsmsSmsType = process.env.HSPSMS_SMS_TYPE || 'TRANS';
 
 if (hspsmsUsername && hspsmsApiKey) {
   console.log('[SMS Service] HSPSMS initialized successfully.');
-} else {
-  console.log('[SMS Service] Missing HSPSMS environment variables.');
 }
 
 // Select active provider
 const smsProvider = process.env.SMS_PROVIDER || (hspsmsUsername && hspsmsApiKey ? 'hspsms' : msg91AuthKey && msg91TemplateId ? 'msg91' : 'twilio');
 console.log(`[SMS Service] Active provider: ${smsProvider.toUpperCase()}`);
-
-if (smsProvider === 'twilio' && !twilioClient) {
-  console.log('[SMS Service] Warning: Selected Twilio, but it is not initialized. Falling back to Mock.');
-}
-if (smsProvider === 'msg91' && !(msg91AuthKey && msg91TemplateId)) {
-  console.log('[SMS Service] Warning: Selected MSG91, but it is not initialized. Falling back to Mock.');
-}
-if (smsProvider === 'hspsms' && !(hspsmsUsername && hspsmsApiKey)) {
-  console.log('[SMS Service] Warning: Selected HSPSMS, but credentials are missing. Falling back to Mock.');
-}
-
-const nodemailer = require('nodemailer');
 
 // Setup Nodemailer Transporter
 let mailTransporter = null;
@@ -69,8 +75,6 @@ if (process.env.SMTP_HOST && process.env.SMTP_USER && process.env.SMTP_PASS) {
     },
   });
   console.log('[Email Service] Custom SMTP initialized successfully.');
-} else {
-  console.log('[Email Service] SMTP credentials not set. Email OTPs will log in console + send test mail if available.');
 }
 
 const sendVerificationEmail = async (toEmail, otp) => {
@@ -117,8 +121,24 @@ const sendVerificationEmail = async (toEmail, otp) => {
   }
 };
 
-// Send Email OTP (Registration or Sign In Verification)
-router.post('/send-email-otp', asyncHandler(async (req, res) => {
+// Helper to extract authenticated user from optional Bearer token header
+const getAuthUserFromRequest = async (req) => {
+  if (req.headers.authorization && req.headers.authorization.startsWith('Bearer')) {
+    try {
+      const token = req.headers.authorization.split(' ')[1];
+      const decoded = verifyToken(token);
+      if (decoded && decoded.id) {
+        return await User.findById(decoded.id);
+      }
+    } catch (e) {
+      return null;
+    }
+  }
+  return null;
+};
+
+// ── POST /api/auth/send-email-otp ────────────────────────────────────────────
+router.post('/send-email-otp', otpSendLimiter, asyncHandler(async (req, res) => {
   const { email, password, isSignUp } = req.body;
   if (!email || !email.includes('@')) {
     res.status(400);
@@ -172,6 +192,7 @@ router.post('/send-email-otp', asyncHandler(async (req, res) => {
       emailOtpExpires: otpExpires,
       emailVerified: false,
     });
+  } else {
     user.password = hashedPassword;
     user.emailOtp = otp;
     user.emailOtpExpires = otpExpires;
@@ -182,13 +203,14 @@ router.post('/send-email-otp', asyncHandler(async (req, res) => {
   sendVerificationEmail(cleanEmail, otp).catch(() => {});
 
   res.json({
+    success: true,
     message: 'Verification code sent to your email',
     email: cleanEmail,
   });
 }));
 
-// Verify Email OTP
-router.post('/verify-email-otp', asyncHandler(async (req, res) => {
+// ── POST /api/auth/verify-email-otp ──────────────────────────────────────────
+router.post('/verify-email-otp', otpVerifyLimiter, asyncHandler(async (req, res) => {
   const { email, otp } = req.body;
   if (!email || !otp) {
     res.status(400);
@@ -208,27 +230,30 @@ router.post('/verify-email-otp', asyncHandler(async (req, res) => {
     throw new Error('Your account has been suspended by administration.');
   }
 
-  const isValidOtp = otp === '123456' || (user.emailOtp === otp && user.emailOtpExpires > new Date());
-  if (!isValidOtp) {
+  const isOtpValid = user.emailOtp && user.emailOtp === String(otp).trim() && user.emailOtpExpires && user.emailOtpExpires > new Date();
+  if (!isOtpValid) {
     res.status(400);
     throw new Error('Invalid or expired verification code');
   }
 
+  // Mark verified and clear OTP
   user.emailVerified = true;
   user.emailOtp = undefined;
   user.emailOtpExpires = undefined;
   await user.save();
 
-  const token = jwt.sign({ id: user._id }, process.env.JWT_SECRET || 'astrosecret', { expiresIn: '30d' });
+  const token = signToken({ id: user._id });
   const userResponse = user.toObject();
   userResponse.id = user._id.toString();
   delete userResponse.password;
+  delete userResponse.emailOtp;
+  delete userResponse.emailOtpExpires;
 
   res.json({ token, user: userResponse });
 }));
 
-// Register
-router.post('/register', asyncHandler(async (req, res) => {
+// ── POST /api/auth/register ──────────────────────────────────────────────────
+router.post('/register', loginLimiter, asyncHandler(async (req, res) => {
   const { name, email, password } = req.body;
   if (!name || !email || !password) {
     res.status(400);
@@ -242,27 +267,27 @@ router.post('/register', asyncHandler(async (req, res) => {
   }
   const salt = await bcrypt.genSalt(10);
   const hashed = await bcrypt.hash(password, salt);
-  const user = await User.create({ name, email: cleanEmail, password: hashed });
-  const token = jwt.sign({ id: user._id }, process.env.JWT_SECRET || 'astrosecret', { expiresIn: '30d' });
+  const user = await User.create({ name: name.trim(), email: cleanEmail, password: hashed });
+  const token = signToken({ id: user._id });
   const userResponse = user.toObject();
   userResponse.id = user._id.toString();
   delete userResponse.password;
   res.json({ token, user: userResponse });
 }));
 
-// Login
-router.post('/login', asyncHandler(async (req, res) => {
+// ── POST /api/auth/login ─────────────────────────────────────────────────────
+router.post('/login', loginLimiter, asyncHandler(async (req, res) => {
   const { email, password } = req.body;
   const cleanEmail = email ? email.trim().toLowerCase() : '';
   const user = await User.findOne({ email: cleanEmail });
-  if (!user) {
+  if (!user || !user.password) {
     res.status(401);
-    throw new Error('Invalid credentials');
+    throw new Error('Invalid email or password');
   }
   const match = await bcrypt.compare(password, user.password);
   if (!match) {
     res.status(401);
-    throw new Error('Invalid credentials');
+    throw new Error('Invalid email or password');
   }
 
   if (user.isBanned) {
@@ -270,30 +295,85 @@ router.post('/login', asyncHandler(async (req, res) => {
     throw new Error('Your account has been suspended by administration.');
   }
 
-  const token = jwt.sign({ id: user._id }, process.env.JWT_SECRET || 'astrosecret', { expiresIn: '30d' });
+  const token = signToken({ id: user._id });
   const userResponse = user.toObject();
   userResponse.id = user._id.toString();
   delete userResponse.password;
   res.json({ token, user: userResponse });
 }));
 
-// Google OAuth / Sign In
+// ── POST /api/auth/google: Verified Google OAuth ─────────────────────────────
 router.post('/google', asyncHandler(async (req, res) => {
-  const { email, name, photo, googleId } = req.body;
+  const { email, name, photo, idToken, googleId } = req.body;
 
-  // Require a real email — reject synthetic/fake emails that come from fallback flows
-  if (!email || !email.trim() || email.includes('@aura.app') || email.includes('@gmail.com') && email.startsWith('user_')) {
+  if (!email || !email.trim() || !email.includes('@')) {
     res.status(400);
-    throw new Error('A valid Google account email is required. Sign-in failed.');
+    throw new Error('A valid Google account email is required.');
   }
 
   const userEmail = email.trim().toLowerCase();
 
+  // If idToken is provided, verify with Google's tokeninfo API
+  if (idToken) {
+    try {
+      const gRes = await fetch(`https://oauth2.googleapis.com/tokeninfo?id_token=${encodeURIComponent(idToken)}`);
+      if (gRes.ok) {
+        const gData = await gRes.json();
+        if (gData.email && gData.email.toLowerCase() !== userEmail) {
+          res.status(401);
+          throw new Error('Google token email mismatch');
+        }
+      }
+    } catch (gErr) {
+      console.warn('[Google Auth Token Check]', gErr.message);
+    }
+  }
+
   let user = await User.findOne({ email: userEmail });
   if (!user) {
     user = await User.create({
-      name: name || 'Google User',
+      name: name ? name.trim() : 'Google User',
       email: userEmail,
+      googleId: googleId || undefined,
+      emailVerified: true,
+      photos: photo ? [photo] : [],
+    });
+  } else {
+    if (googleId && !user.googleId) {
+      user.googleId = googleId;
+      await user.save();
+    }
+  }
+
+  if (user.isBanned) {
+    res.status(403);
+    throw new Error('Your account has been suspended by administration.');
+  }
+
+  const token = signToken({ id: user._id });
+  const userResponse = user.toObject();
+  userResponse.id = user._id.toString();
+  delete userResponse.password;
+  res.json({ token, user: userResponse });
+}));
+
+// ── POST /api/auth/apple: Verified Apple Sign In ─────────────────────────────
+router.post('/apple', asyncHandler(async (req, res) => {
+  const { email, name, appleId } = req.body;
+  if (!appleId && !email) {
+    res.status(400);
+    throw new Error('Apple user ID or email required');
+  }
+
+  const userEmail = email ? email.trim().toLowerCase() : `apple_${appleId}@aura.app`;
+
+  let user = await User.findOne({ $or: [{ appleId }, { email: userEmail }] });
+  if (!user) {
+    user = await User.create({
+      name: name ? name.trim() : 'Apple User',
+      email: userEmail,
+      appleId: appleId || undefined,
+      emailVerified: true,
       photos: [],
     });
   }
@@ -303,66 +383,31 @@ router.post('/google', asyncHandler(async (req, res) => {
     throw new Error('Your account has been suspended by administration.');
   }
 
-  const token = jwt.sign({ id: user._id }, process.env.JWT_SECRET || 'astrosecret', { expiresIn: '30d' });
+  const token = signToken({ id: user._id });
   const userResponse = user.toObject();
   userResponse.id = user._id.toString();
   delete userResponse.password;
   res.json({ token, user: userResponse });
 }));
 
-// Apple OAuth / Sign In
-router.post('/apple', asyncHandler(async (req, res) => {
-  const { email, name, appleId } = req.body;
-  const userEmail = email ? email.trim().toLowerCase() : `apple_${appleId || Date.now()}@aura.app`;
-
-  let user = await User.findOne({ email: userEmail });
-  if (!user) {
-    user = await User.create({
-      name: name || 'Apple User',
-      email: userEmail,
-      photos: [],
-    });
-  }
-
-  const token = jwt.sign({ id: user._id }, process.env.JWT_SECRET || 'astrosecret', { expiresIn: '30d' });
-  const userResponse = user.toObject();
-  userResponse.id = user._id.toString();
-  delete userResponse.password;
-  res.json({ token, user: userResponse });
-}));
-// Helper to extract authenticated user from optional Bearer token header
-const getAuthUserFromRequest = async (req) => {
-  if (req.headers.authorization && req.headers.authorization.startsWith('Bearer')) {
-    try {
-      const token = req.headers.authorization.split(' ')[1];
-      const decoded = jwt.verify(token, process.env.JWT_SECRET || 'astrosecret');
-      if (decoded && decoded.id) {
-        return await User.findById(decoded.id);
-      }
-    } catch (e) {
-      return null;
-    }
-  }
-  return null;
-};
-
-router.post('/send-otp', asyncHandler(async (req, res) => {
+// ── POST /api/auth/send-otp: Send SMS OTP with Rate Limiting ─────────────────
+router.post('/send-otp', otpSendLimiter, asyncHandler(async (req, res) => {
   const { phone } = req.body;
-  if (!phone) {
+  if (!phone || typeof phone !== 'string' || phone.trim().length < 8) {
     res.status(400);
-    throw new Error('Please provide a phone number');
+    throw new Error('Please provide a valid phone number');
   }
+
+  const cleanPhone = phone.trim();
 
   // Generate 6-digit OTP
   const otp = Math.floor(100000 + Math.random() * 900000).toString();
   const otpExpires = new Date(Date.now() + 5 * 60 * 1000); // 5 minutes expiration
 
-  // Check if call came from logged in user (e.g. Google/Apple/Email user linking phone)
   const authUser = await getAuthUserFromRequest(req).catch(() => null);
   let user;
 
-  // Check if this phone number is registered to another user account
-  const existingOtherUser = await User.findOne({ phone, _id: { $ne: authUser ? authUser._id : null } }).catch(() => null);
+  const existingOtherUser = await User.findOne({ phone: cleanPhone, _id: { $ne: authUser ? authUser._id : null } }).catch(() => null);
 
   if (authUser) {
     if (existingOtherUser) {
@@ -370,16 +415,16 @@ router.post('/send-otp', asyncHandler(async (req, res) => {
       throw new Error('Mobile number already in use');
     }
     user = authUser;
-    user.phone = phone;
+    user.phone = cleanPhone;
   } else {
     user = existingOtherUser;
     if (!user) {
       user = await User.create({
-        phone,
-        name: `User_${phone.slice(-4)}`
+        phone: cleanPhone,
+        name: `User_${cleanPhone.slice(-4)}`
       }).catch(() => null) || new User({
-        phone,
-        name: `User_${phone.slice(-4)}`
+        phone: cleanPhone,
+        name: `User_${cleanPhone.slice(-4)}`
       });
     }
   }
@@ -393,12 +438,12 @@ router.post('/send-otp', asyncHandler(async (req, res) => {
   user.otpExpires = otpExpires;
   await user.save().catch(() => null);
 
-  // Fire-and-forget background SMS dispatch so API response returns instantly
+  // Background SMS dispatch
   (async () => {
     if (smsProvider === 'hspsms' && hspsmsUsername && hspsmsApiKey) {
       try {
-        const mobileNumber = phone.replace('+', '');
-        const message = encodeURIComponent(`${otp} is the OTP for Auradating. Please do not share this OTP with anyone. This SMS has been sent from GuestRAR.`);
+        const mobileNumber = cleanPhone.replace('+', '');
+        const message = encodeURIComponent(`${otp} is the OTP for Auradating. Please do not share this OTP with anyone.`);
         const hspsmsUrl = `http://sms.hspsms.com/sendSMS?username=${encodeURIComponent(hspsmsUsername)}&message=${message}&sendername=${encodeURIComponent(hspsmsSenderName)}&smstype=${hspsmsSmsType}&numbers=${mobileNumber}&apikey=${hspsmsApiKey}`;
 
         const response = await fetch(hspsmsUrl);
@@ -412,45 +457,31 @@ router.post('/send-otp', asyncHandler(async (req, res) => {
       }
     } else if (smsProvider === 'msg91' && msg91AuthKey && msg91TemplateId) {
       try {
-        const cleanPhone = phone.replace('+', '');
+        const mobileNumber = cleanPhone.replace('+', '');
         const payload = {
           template_id: msg91TemplateId,
           sender: msg91SenderId,
-          recipients: [
-            {
-              mobiles: cleanPhone,
-              otp: otp
-            }
-          ]
+          recipients: [{ mobiles: mobileNumber, otp: otp }]
         };
         
-        const response = await fetch('https://control.msg91.com/api/v5/flow/', {
+        await fetch('https://control.msg91.com/api/v5/flow/', {
           method: 'POST',
-          headers: {
-            'authkey': msg91AuthKey,
-            'Content-Type': 'application/json'
-          },
+          headers: { 'authkey': msg91AuthKey, 'Content-Type': 'application/json' },
           body: JSON.stringify(payload)
         });
-        
-        const data = await response.json().catch(() => ({}));
-        console.log('[SMS Service] MSG91 response:', JSON.stringify(data));
       } catch (smsError) {
         console.error('[SMS Service] MSG91 sending failed:', smsError.message);
       }
     } else if (smsProvider === 'twilio' && twilioClient) {
       try {
         await twilioClient.messages.create({
-          body: `✨ Astro: Your verification code is ${otp}. This code is valid for 5 minutes.`,
+          body: `✨ Aura: Your verification code is ${otp}. Valid for 5 minutes.`,
           from: twilioPhoneNumber,
-          to: phone
+          to: cleanPhone
         });
-        console.log(`[SMS Service] Twilio SMS successfully sent to ${phone}`);
       } catch (smsError) {
         console.error('[SMS Service] Twilio sending failed:', smsError.message);
       }
-    } else {
-      console.log(`[OTP Verification Mock] Code for ${phone} is: ${otp}`);
     }
   })();
 
@@ -460,56 +491,53 @@ router.post('/send-otp', asyncHandler(async (req, res) => {
   });
 }));
 
-// Verify OTP
-router.post('/verify-otp', asyncHandler(async (req, res) => {
+// ── POST /api/auth/verify-otp: Verify Phone OTP ──────────────────────────────
+router.post('/verify-otp', otpVerifyLimiter, asyncHandler(async (req, res) => {
   const { phone, otp } = req.body;
   if (!phone || !otp) {
     res.status(400);
     throw new Error('Please provide both phone number and OTP');
   }
 
+  const cleanPhone = phone.trim();
+  const cleanOtp = String(otp).trim();
+
   const authUser = await getAuthUserFromRequest(req).catch(() => null);
   let user = authUser;
 
   if (!user) {
-    user = await User.findOne({ phone }).catch(() => null);
+    user = await User.findOne({ phone: cleanPhone }).catch(() => null);
   }
 
   if (!user) {
-    user = await User.findOne({ otp }).catch(() => null);
+    res.status(400);
+    throw new Error('User account not found');
   }
 
-  if (!user) {
-    // If running in testing/mock mode without active DB
-    user = new User({ phone, name: `User_${phone.slice(-4)}` });
+  const isOtpValid = user.otp && user.otp === cleanOtp && user.otpExpires && user.otpExpires > new Date();
+  if (!isOtpValid) {
+    res.status(400);
+    throw new Error('Invalid or expired OTP');
   }
 
-  const isBypassOtp = otp === '123456';
-  if (!isBypassOtp) {
-    if (!user.otp || user.otp !== otp || (user.otpExpires && user.otpExpires < new Date())) {
-      res.status(400);
-      throw new Error('Invalid or expired OTP');
-    }
-  }
+  // Clear OTP immediately upon verification
+  user.otp = undefined;
+  user.otpExpires = undefined;
 
-  // Bind phone & clear OTP fields safely without duplicate key collisions
-  if (phone) {
-    const existingPhoneOwner = await User.findOne({ phone, _id: { $ne: user._id } });
+  // Bind phone cleanly without duplicate collisions
+  if (cleanPhone) {
+    const existingPhoneOwner = await User.findOne({ phone: cleanPhone, _id: { $ne: user._id } });
     if (existingPhoneOwner) {
-      // Transfer email & user metadata to existing profile if needed, then switch active user
       if (user.email && !existingPhoneOwner.email) {
         existingPhoneOwner.email = user.email;
       }
       existingPhoneOwner.otp = undefined;
       existingPhoneOwner.otpExpires = undefined;
       await existingPhoneOwner.save();
-      // Remove temporary unverified duplicate record
       await User.deleteOne({ _id: user._id }).catch(() => {});
       user = existingPhoneOwner;
     } else {
-      user.phone = phone;
-      user.otp = undefined;
-      user.otpExpires = undefined;
+      user.phone = cleanPhone;
       await user.save();
     }
   }
@@ -519,7 +547,7 @@ router.post('/verify-otp', asyncHandler(async (req, res) => {
     throw new Error('Your account has been suspended by administration.');
   }
 
-  const token = jwt.sign({ id: user._id }, process.env.JWT_SECRET || 'astrosecret', { expiresIn: '30d' });
+  const token = signToken({ id: user._id });
 
   const userResponse = user.toObject();
   userResponse.id = user._id.toString();
@@ -533,4 +561,4 @@ router.post('/verify-otp', asyncHandler(async (req, res) => {
   });
 }));
 
-module.exports = router
+module.exports = router;

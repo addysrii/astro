@@ -66,7 +66,22 @@ const isValidCloudPhoto = (url) => {
 };
 
 router.put('/me', protect, asyncHandler(async (req, res) => {
-  const updates = req.body;
+  const allowedFields = [
+    'name', 'bio', 'dob', 'gender', 'interestedIn', 'location', 'interests',
+    'prompts', 'relationshipIntent', 'relationshipGoals', 'communicationStyle',
+    'education', 'profession', 'religion', 'smoke', 'drink', 'birthTime',
+    'birthCity', 'showGenderOnProfile', 'sexualOrientation', 'showOrientationOnProfile',
+    'height', 'languages', 'workout', 'kids', 'astroFactor', 'notifMatches',
+    'notifMessages', 'notifNudges', 'notifMarketing', 'readReceiptsEnabled',
+    'photos', 'latitude', 'longitude', 'pushToken', 'onboardingCompleted', 'phone'
+  ];
+
+  const updates = {};
+  for (const field of allowedFields) {
+    if (req.body[field] !== undefined) {
+      updates[field] = req.body[field];
+    }
+  }
   
   if (updates.phone) {
     const existingWithPhone = await User.findOne({ phone: updates.phone, _id: { $ne: req.user._id } });
@@ -78,7 +93,6 @@ router.put('/me', protect, asyncHandler(async (req, res) => {
 
   if (updates.dob) {
     updates.zodiacSign = getZodiacSign(updates.dob);
-    // Assign a deterministic moon sign for high fidelity mock data if none exists
     if (!updates.moonSign) {
       const moonSigns = ['Cancer', 'Taurus', 'Gemini', 'Leo', 'Scorpio', 'Virgo', 'Libra', 'Sagittarius', 'Aries', 'Capricorn', 'Aquarius', 'Pisces'];
       const dateVal = new Date(updates.dob).getDate();
@@ -90,26 +104,18 @@ router.put('/me', protect, asyncHandler(async (req, res) => {
   }
 
   // ── Photo sanitization & deduplication ─────────────────────────────────────
-  // Filter submitted photos: only keep real CDN URLs (Cloudinary etc.)
-  // This prevents local file:// URIs or Unsplash placeholders from being saved to DB.
   if (Array.isArray(updates.photos)) {
-    // Deduplicate first, then validate
     const uniquePhotos = [...new Set(updates.photos.map(p => (typeof p === 'string' ? p.trim() : '')).filter(Boolean))];
     const validNewPhotos = uniquePhotos.filter(isValidCloudPhoto);
 
     if (validNewPhotos.length > 0) {
-      // Use only unique, valid CDN-hosted photos
       updates.photos = validNewPhotos;
     } else {
-      // All submitted photos were local/placeholder — preserve existing DB photos instead of overwriting with junk
       const existingUser = await User.findById(req.user._id).select('photos');
       const existingValidPhotos = [...new Set((existingUser?.photos || []).filter(isValidCloudPhoto))];
       if (existingValidPhotos.length > 0) {
-        // Keep existing valid photos, don't save the bad ones
         delete updates.photos;
-        console.log(`[PUT /me] Skipped saving photos for user ${req.user._id} — no valid CDN URLs in submitted photos. Keeping existing ${existingValidPhotos.length} photo(s).`);
       } else {
-        // No valid photos anywhere — remove photos from update so DB doesn't get garbage
         delete updates.photos;
       }
     }
@@ -138,9 +144,9 @@ router.put('/me', protect, asyncHandler(async (req, res) => {
 // POST /api/users/send-email-otp
 router.post('/send-email-otp', protect, asyncHandler(async (req, res) => {
   const { email } = req.body;
-  if (!email || !email.trim()) {
+  if (!email || !email.trim() || !email.includes('@')) {
     res.status(400);
-    throw new Error('Please provide an email address');
+    throw new Error('Please provide a valid email address');
   }
   const cleanEmail = email.trim().toLowerCase();
   
@@ -152,18 +158,12 @@ router.post('/send-email-otp', protect, asyncHandler(async (req, res) => {
   }
 
   const otp = Math.floor(100000 + Math.random() * 900000).toString();
-  const otpExpires = new Date(Date.now() + 5 * 60 * 1000);
+  const otpExpires = new Date(Date.now() + 10 * 60 * 1000);
 
   const currentUser = await User.findById(req.user._id);
   currentUser.emailOtp = otp;
   currentUser.emailOtpExpires = otpExpires;
   await currentUser.save();
-
-  console.log(`\n======================================================`);
-  console.log(`[EMAIL OTP DEV] Target Email: ${cleanEmail}`);
-  console.log(`[EMAIL OTP DEV] Generated OTP is: ${otp}`);
-  console.log(`[EMAIL OTP DEV] You can also use bypass code: 123456`);
-  console.log(`======================================================\n`);
 
   res.json({ success: true, message: 'Verification code sent to email' });
 }));
@@ -176,24 +176,26 @@ router.post('/verify-email-otp', protect, asyncHandler(async (req, res) => {
     throw new Error('Please provide email and verification code');
   }
   const cleanEmail = email.trim().toLowerCase();
+  const cleanOtp = String(otp).trim();
 
   const currentUser = await User.findById(req.user._id);
 
-  const isBypassOtp = otp === '123456';
-  if (!isBypassOtp) {
-    if (!currentUser.emailOtp || currentUser.emailOtp !== otp || (currentUser.emailOtpExpires && currentUser.emailOtpExpires < new Date())) {
-      res.status(400);
-      throw new Error('Invalid or expired verification code');
-    }
+  const isOtpValid = currentUser.emailOtp && currentUser.emailOtp === cleanOtp && currentUser.emailOtpExpires && currentUser.emailOtpExpires > new Date();
+  if (!isOtpValid) {
+    res.status(400);
+    throw new Error('Invalid or expired verification code');
   }
 
   currentUser.email = cleanEmail;
+  currentUser.emailVerified = true;
   currentUser.emailOtp = undefined;
   currentUser.emailOtpExpires = undefined;
   await currentUser.save();
 
   const userObj = currentUser.toObject();
   delete userObj.password;
+  delete userObj.emailOtp;
+  delete userObj.emailOtpExpires;
   res.json({ success: true, message: 'Email address updated & verified!', user: userObj });
 }));
 
@@ -304,17 +306,15 @@ router.get('/compatibilities/:targetUserId', protect, asyncHandler(async (req, r
   });
 }));
 
-// PUT /api/users/premium
-router.put('/premium', protect, asyncHandler(async (req, res) => {
-  const { isPremium, planSelected } = req.body;
-  
-  const user = await User.findByIdAndUpdate(
-    req.user._id,
-    { isPremium: !!isPremium, planSelected: planSelected || 'Annual' },
-    { new: true }
-  ).select('-password');
-
-  res.json(user);
+// GET /api/users/premium-status
+router.get('/premium-status', protect, asyncHandler(async (req, res) => {
+  const user = await User.findById(req.user._id).select('isPremium tier planSelected subscriptionExpiresAt dailyLikesCount weeklySuperLikesCount');
+  res.json({
+    isPremium: !!user?.isPremium,
+    tier: user?.tier || 'Free',
+    planSelected: user?.planSelected || 'Free',
+    subscriptionExpiresAt: user?.subscriptionExpiresAt || null
+  });
 }));
 
 router.get('/likes-received', protect, asyncHandler(async (req, res) => {
@@ -597,13 +597,17 @@ router.post('/ai-vedic-chart', protect, asyncHandler(async (req, res) => {
 
 // POST /api/users/verify-face - Authoritative Biometric Face Verification
 router.post('/verify-face', protect, asyncHandler(async (req, res) => {
-  const { verifyFaceBiometrics, isAwsConfigured } = require('../services/faceVerificationService');
-  const { selfieImage, profilePhotos: clientPhotos, profilePhoto: clientSinglePhoto } = req.body;
+  const { verifyFaceBiometrics } = require('../services/faceVerificationService');
+  const { selfieImage } = req.body;
 
-  // Filter out Google account avatars
-  const userCustomPhotos = (req.user.photos || []).filter(p => p && typeof p === 'string' && !p.includes('googleusercontent.com') && !p.includes('gravatar.com'));
-  const clientProvided = Array.isArray(clientPhotos) ? clientPhotos : (clientSinglePhoto ? [clientSinglePhoto] : []);
-  const referencePhotos = [...new Set([...userCustomPhotos, ...clientProvided])].filter(p => p && p.length > 20 && !p.includes('googleusercontent.com'));
+  if (!selfieImage) {
+    res.status(400);
+    throw new Error('Selfie image is required for biometric verification.');
+  }
+
+  // Strictly use authenticated user's database-persisted profile photos (exclude external avatars)
+  const dbUser = await User.findById(req.user._id).select('photos name');
+  const referencePhotos = (dbUser?.photos || []).filter(p => p && typeof p === 'string' && !p.includes('googleusercontent.com') && !p.includes('gravatar.com') && p.length > 20);
 
   if (referencePhotos.length === 0) {
     req.user.isVerified = false;
@@ -648,4 +652,17 @@ router.post('/verify-face', protect, asyncHandler(async (req, res) => {
   });
 }));
 
+// GET /api/users/:id - Fetch public profile of a user
+router.get('/:id', protect, asyncHandler(async (req, res) => {
+  const targetUser = await User.findById(req.params.id)
+    .select('-password -emailOtp -emailOtpExpires -fcmToken')
+    .lean();
+  if (!targetUser) {
+    res.status(404);
+    throw new Error('User not found');
+  }
+  res.json(targetUser);
+}));
+
 module.exports = router;
+

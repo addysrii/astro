@@ -9,12 +9,20 @@ const Payment = require('../models/Payment');
 const Notification = require('../models/Notification');
 const { createNotification } = require('../utils/notifications');
 
+const { createRateLimiter } = require('../middleware/rateLimiter');
+
 const ADMIN_USERNAME = process.env.ADMIN_USERNAME || 'admin';
 const ADMIN_PASSWORD = process.env.ADMIN_PASSWORD || 'auraadmin@2026';
 const ADMIN_SECRET = process.env.ADMIN_SECRET || 'aura_admin_secure_jwt_secret_token_key_2026';
 
+const adminLoginLimiter = createRateLimiter({
+  windowMs: 15 * 60 * 1000,
+  max: 5,
+  message: 'Too many admin login attempts. Please wait 15 minutes.'
+});
+
 // ── POST /api/admin/login: Admin Dashboard Login ─────────────────────────────
-router.post('/login', asyncHandler(async (req, res) => {
+router.post('/login', adminLoginLimiter, asyncHandler(async (req, res) => {
   const { username, password } = req.body;
 
   if (!username || !password) {

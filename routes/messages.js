@@ -64,9 +64,16 @@ router.post('/', protect, asyncHandler(async (req, res) => {
   res.json(message);
 
   // Background in-app and push notification dispatch (only if recipient enabled message notifications)
-  if (targetUser.notifMessages !== false) {
+    const isEncrypted = typeof text === 'string' && text.startsWith('e2ee:v1:');
     const isImageMsg = typeof text === 'string' && (text.startsWith('http://') || text.startsWith('https://') || text.includes('cloudinary.com'));
-    const notificationBody = isImageMsg ? '📷 Sent a photo' : (text.length > 65 ? `${text.substring(0, 65)}...` : text);
+    let notificationBody = 'Sent you a message';
+    if (isEncrypted) {
+      notificationBody = 'Sent you a secure encrypted message';
+    } else if (isImageMsg) {
+      notificationBody = '📷 Sent a photo';
+    } else if (typeof text === 'string') {
+      notificationBody = text.length > 65 ? `${text.substring(0, 65)}...` : text;
+    }
 
     createNotification({
       recipient: to,

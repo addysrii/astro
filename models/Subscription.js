@@ -18,7 +18,7 @@ const subscriptionSchema = new mongoose.Schema({
   },
   gateway: {
     type: String,
-    default: 'cashfree'
+    default: 'razorpay'
   },
   tier: {
     type: String,

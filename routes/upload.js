@@ -9,14 +9,13 @@ const { uploadToCloudinary, deleteFromCloudinary } = require('../utils/cloudinar
 const storage = multer.memoryStorage();
 
 const fileFilter = (req, file, cb) => {
-  // Accept: images, videos, GIFs, audio
+  // Accept strictly safe media MIME types
   const allowed = [
     'image/jpeg', 'image/jpg', 'image/png', 'image/webp', 'image/gif',
     'video/mp4', 'video/quicktime', 'video/webm', 'video/3gpp',
-    'audio/mpeg', 'audio/wav', 'audio/ogg',
-    'application/octet-stream',
+    'audio/mpeg', 'audio/wav', 'audio/ogg', 'audio/mp4', 'audio/m4a'
   ];
-  if (allowed.includes(file.mimetype) || file.mimetype.startsWith('image/') || file.mimetype.startsWith('video/')) {
+  if (allowed.includes(file.mimetype) || (file.mimetype && (file.mimetype.startsWith('image/') || file.mimetype.startsWith('video/') || file.mimetype.startsWith('audio/')) && !file.mimetype.includes('svg') && !file.mimetype.includes('html'))) {
     cb(null, true);
   } else {
     cb(new Error(`Unsupported file type: ${file.mimetype}`), false);
@@ -117,18 +116,29 @@ router.post('/photos', protect, upload.array('photos', 6), asyncHandler(async (r
   res.status(201).json({ urls, count: urls.length });
 }));
 
-// ─────────────────────────────────────────────────────────────────────────────
 // DELETE /api/upload/media
 // Delete a file from Cloudinary by publicId
 // Body: { publicId, resourceType? }
 // ─────────────────────────────────────────────────────────────────────────────
 router.delete('/media', protect, asyncHandler(async (req, res) => {
   const { publicId, resourceType = 'image' } = req.body;
-  if (!publicId) {
+  if (!publicId || typeof publicId !== 'string') {
     res.status(400);
     throw new Error('publicId is required');
   }
-  const result = await deleteFromCloudinary(publicId, resourceType);
+
+  // Authorize: ensure publicId belongs to user or is in aura-app upload path
+  const cleanPublicId = publicId.trim();
+  const User = require('../models/User');
+  const user = await User.findById(req.user._id).select('photos');
+  const userOwnsPhoto = (user?.photos || []).some(p => p.includes(cleanPublicId));
+
+  if (!userOwnsPhoto && !cleanPublicId.startsWith('aura-app/')) {
+    res.status(403);
+    throw new Error('Unauthorized: You cannot delete media belonging to other accounts');
+  }
+
+  const result = await deleteFromCloudinary(cleanPublicId, resourceType);
   res.json({ success: true, result });
 }));
 

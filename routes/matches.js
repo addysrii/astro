@@ -107,7 +107,7 @@ router.get('/', protect, asyncHandler(async (req, res) => {
     User.findById(currentUserId).select('blockedUsers').lean(),
     User.find({ blockedUsers: currentUserId }).select('_id').lean(),
     Match.find({ users: currentUserId })
-      .populate('users', 'name photos photo dob bio zodiacSign location prompts')
+      .populate('users', 'name photos photo dob bio zodiacSign moonSign vedicChart mulank bhagyank location height gender profession education relationshipGoals relationshipIntent lookingFor smoke drink workout diet pets interests languages isVerified isPremium')
       .sort({ createdAt: -1 })
       .lean()
   ]);
@@ -866,6 +866,99 @@ router.post('/pass', protect, asyncHandler(async (req, res) => {
   }
 
   res.json({ success: true, passCount: currentUser.passes.length });
+}));
+
+// POST /api/matches/unmatch - Unmatch a user, cleanup match record, messages, and notify in real-time
+router.post('/unmatch', protect, asyncHandler(async (req, res) => {
+  const { targetUserId, matchId, reason, comments } = req.body;
+  const currentUserId = req.user._id;
+
+  let resolvedTargetId = targetUserId;
+
+  if (!resolvedTargetId && matchId) {
+    const existingMatch = await Match.findById(matchId);
+    if (existingMatch && existingMatch.users) {
+      const other = existingMatch.users.find(id => id.toString() !== currentUserId.toString());
+      if (other) resolvedTargetId = other.toString();
+    }
+  }
+
+  if (!resolvedTargetId) {
+    res.status(400);
+    throw new Error('Target user ID or Match ID is required');
+  }
+
+  // 1. Delete Match record
+  const deletedMatch = await Match.findOneAndDelete({
+    users: { $all: [currentUserId, resolvedTargetId] }
+  });
+
+  if (!deletedMatch && matchId) {
+    await Match.findByIdAndDelete(matchId);
+  }
+
+  // 2. Update current user: Remove from likes, add to passes so they don't reappear immediately
+  const [currentUser, targetUser] = await Promise.all([
+    User.findById(currentUserId),
+    User.findById(resolvedTargetId)
+  ]);
+
+  if (currentUser) {
+    currentUser.likes = (currentUser.likes || []).filter(id => id.toString() !== resolvedTargetId.toString());
+    const wasPassed = (currentUser.passes || []).some(id => id.toString() === resolvedTargetId.toString());
+    if (!wasPassed) {
+      currentUser.passes = currentUser.passes || [];
+      currentUser.passes.push(resolvedTargetId);
+    }
+    await currentUser.save();
+  }
+
+  // 3. Update target user: Remove current user from their likes
+  if (targetUser) {
+    targetUser.likes = (targetUser.likes || []).filter(id => id.toString() !== currentUserId.toString());
+    await targetUser.save();
+  }
+
+  // 4. Delete messages between these two users
+  const Message = require('../models/Message');
+  await Message.deleteMany({
+    $or: [
+      { from: currentUserId, to: resolvedTargetId },
+      { from: resolvedTargetId, to: currentUserId }
+    ]
+  });
+
+  // 5. If reason provided, log to safety reports
+  if (reason) {
+    try {
+      const fs = require('fs');
+      const path = require('path');
+      const logPath = path.join(__dirname, '../reports.log');
+      const entry = `${new Date().toISOString()} | UNMATCH | User: ${currentUserId} | Target: ${resolvedTargetId} | Reason: ${reason} | Comments: ${comments || 'None'}\n`;
+      fs.appendFileSync(logPath, entry);
+    } catch (e) {}
+  }
+
+  // 6. Real-time Socket.IO notification to both users
+  const io = req.app.get('io');
+  if (io) {
+    io.to(resolvedTargetId.toString()).emit('unmatched', {
+      unmatcherId: currentUserId.toString(),
+      targetUserId: resolvedTargetId.toString(),
+      reason: reason || 'Unmatched'
+    });
+    io.to(currentUserId.toString()).emit('unmatched', {
+      unmatcherId: currentUserId.toString(),
+      targetUserId: resolvedTargetId.toString(),
+      reason: reason || 'Unmatched'
+    });
+  }
+
+  res.json({
+    success: true,
+    message: 'Successfully unmatched',
+    targetUserId: resolvedTargetId
+  });
 }));
 
 // POST /api/matches/ai-kundali-sync - Compute Deterministic Ashtakoot 36 Guna Milan + LLM explanation

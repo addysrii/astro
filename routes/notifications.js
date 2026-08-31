@@ -17,6 +17,17 @@ router.post('/push-token', protect, asyncHandler(async (req, res) => {
   res.json({ success: true, message: 'Push token updated successfully', pushToken: token });
 }));
 
+// Unregister / remove push token on logout
+router.delete('/push-token', protect, asyncHandler(async (req, res) => {
+  await User.findByIdAndUpdate(req.user._id, { $unset: { pushToken: 1 } });
+  res.json({ success: true, message: 'Push token removed successfully' });
+}));
+
+router.post('/remove-push-token', protect, asyncHandler(async (req, res) => {
+  await User.findByIdAndUpdate(req.user._id, { $unset: { pushToken: 1 } });
+  res.json({ success: true, message: 'Push token removed successfully' });
+}));
+
 // Get all notifications for user
 router.get('/', protect, asyncHandler(async (req, res) => {
   const notifications = await Notification.find({ recipient: req.user._id })
