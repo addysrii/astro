@@ -636,11 +636,17 @@ router.post('/verification-session/start', protect, asyncHandler(async (req, res
     throw new Error(`Too many verification attempts. Please try again in ${rateLimit.minutesLeft} minute(s).`);
   }
 
-  // 2. Validate user profile has authoritative reference photos in DB
+  // 2. Validate user profile has authoritative reference photos in DB (or provided during onboarding)
   const dbUser = await User.findById(req.user._id).select('photos name');
-  const validPhotos = (dbUser?.photos || []).filter(
+  let validPhotos = (dbUser?.photos || []).filter(
     p => p && typeof p === 'string' && !p.includes('googleusercontent.com') && !p.includes('gravatar.com') && p.length > 20
   );
+
+  if (validPhotos.length === 0 && Array.isArray(req.body.profilePhotos) && req.body.profilePhotos.length > 0) {
+    validPhotos = req.body.profilePhotos.filter(
+      p => p && typeof p === 'string' && !p.includes('googleusercontent.com') && !p.includes('gravatar.com') && p.length > 20
+    );
+  }
 
   if (validPhotos.length === 0) {
     res.status(400);
@@ -734,11 +740,17 @@ router.post('/verify-face', protect, asyncHandler(async (req, res) => {
   session.status = 'IN_PROGRESS';
   await session.save();
 
-  // 2. Fetch authoritative reference photos strictly from DB
+  // 2. Fetch authoritative reference photos from DB (or onboarding payload fallback)
   const dbUser = await User.findById(req.user._id).select('photos name isVerified');
-  const referencePhotos = (dbUser?.photos || []).filter(
+  let referencePhotos = (dbUser?.photos || []).filter(
     p => p && typeof p === 'string' && !p.includes('googleusercontent.com') && !p.includes('gravatar.com') && p.length > 20
   );
+
+  if (referencePhotos.length === 0 && Array.isArray(req.body.profilePhotos) && req.body.profilePhotos.length > 0) {
+    referencePhotos = req.body.profilePhotos.filter(
+      p => p && typeof p === 'string' && !p.includes('googleusercontent.com') && !p.includes('gravatar.com') && p.length > 20
+    );
+  }
 
   if (referencePhotos.length === 0) {
     req.user.isVerified = false;

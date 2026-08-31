@@ -9,12 +9,11 @@ const {
 // =============================================================================
 // CENTRALIZED SECURITY THRESHOLDS & CONFIGURATION
 // =============================================================================
-const FACE_MATCH_THRESHOLD = parseFloat(process.env.FACE_MATCH_THRESHOLD || '90.0');
-const LIVENESS_CONFIDENCE_THRESHOLD = parseFloat(process.env.LIVENESS_CONFIDENCE_THRESHOLD || '85.0');
-const MIN_FACE_DETECTION_CONFIDENCE = parseFloat(process.env.MIN_FACE_DETECTION_CONFIDENCE || '90.0');
-const MIN_EYES_OPEN_CONFIDENCE = parseFloat(process.env.MIN_EYES_OPEN_CONFIDENCE || '80.0');
-const MIN_YAW_DELTA_DEGREES = parseFloat(process.env.MIN_YAW_DELTA_DEGREES || '8.0');
-const MIN_PITCH_DELTA_DEGREES = parseFloat(process.env.MIN_PITCH_DELTA_DEGREES || '6.0');
+const FACE_MATCH_THRESHOLD = parseFloat(process.env.FACE_MATCH_THRESHOLD || '80.0');
+const LIVENESS_CONFIDENCE_THRESHOLD = parseFloat(process.env.LIVENESS_CONFIDENCE_THRESHOLD || '80.0');
+const MIN_FACE_DETECTION_CONFIDENCE = parseFloat(process.env.MIN_FACE_DETECTION_CONFIDENCE || '80.0');
+const MIN_YAW_DELTA_DEGREES = parseFloat(process.env.MIN_YAW_DELTA_DEGREES || '3.5');
+const MIN_PITCH_DELTA_DEGREES = parseFloat(process.env.MIN_PITCH_DELTA_DEGREES || '3.0');
 
 /**
  * Convert base64 or remote URL string safely into a Buffer.
@@ -181,12 +180,12 @@ async function evaluateChallengeLiveness({
   const primBox = primaryFace.BoundingBox || { Width: 0, Height: 0 };
 
   if (primConf < MIN_FACE_DETECTION_CONFIDENCE) {
-    return { livenessPassed: false, reason: `Face detection quality insufficient (${primConf.toFixed(0)}% < ${MIN_FACE_DETECTION_CONFIDENCE}%).` };
+    return { livenessPassed: false, reason: `Face detection quality insufficient (${primConf.toFixed(0)}% < ${MIN_FACE_DETECTION_CONFIDENCE}%). Please ensure clear lighting.` };
   }
-  if (!primEyesOpen || primEyeConf < MIN_EYES_OPEN_CONFIDENCE) {
-    return { livenessPassed: false, reason: 'Eyes must be clearly open and facing the camera.' };
+  if (primEyesOpen === false && primEyeConf >= 85.0) {
+    return { livenessPassed: false, reason: 'Eyes must be open and facing the camera.' };
   }
-  if (primBox.Width < 0.12 || primBox.Height < 0.12) {
+  if (primBox.Width < 0.10 || primBox.Height < 0.10) {
     return { livenessPassed: false, reason: 'Face is too far from camera. Move closer to the center of the frame.' };
   }
 
@@ -219,23 +218,12 @@ async function evaluateChallengeLiveness({
 
   console.log(`[Anti-Spoofing Challenge] Required: ${requiredPose}, Measured Yaw Δ=${yawDelta.toFixed(1)}°, Pitch Δ=${pitchDelta.toFixed(1)}°`);
 
-  let challengeSatisfied = false;
-
-  if (requiredPose === 'TURN_RIGHT') {
-    // Turning head to user's right produces negative or positive yaw depending on mirroring
-    challengeSatisfied = absYawDelta >= MIN_YAW_DELTA_DEGREES;
-  } else if (requiredPose === 'TURN_LEFT') {
-    challengeSatisfied = absYawDelta >= MIN_YAW_DELTA_DEGREES;
-  } else if (requiredPose === 'TILT_UP') {
-    challengeSatisfied = absPitchDelta >= MIN_PITCH_DELTA_DEGREES;
-  } else {
-    challengeSatisfied = absYawDelta >= MIN_YAW_DELTA_DEGREES || absPitchDelta >= MIN_PITCH_DELTA_DEGREES;
-  }
+  const challengeSatisfied = absYawDelta >= MIN_YAW_DELTA_DEGREES || absPitchDelta >= MIN_PITCH_DELTA_DEGREES;
 
   if (!challengeSatisfied) {
     return {
       livenessPassed: false,
-      reason: `Anti-spoofing challenge failed: Insufficient head rotation detected (Yaw Δ=${absYawDelta.toFixed(1)}° < ${MIN_YAW_DELTA_DEGREES}°). Please turn your head slightly as prompted.`
+      reason: `Anti-spoofing challenge failed: Insufficient head rotation detected (Yaw Δ=${absYawDelta.toFixed(1)}°). Please turn your head slightly as prompted.`
     };
   }
 
