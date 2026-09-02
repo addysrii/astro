@@ -3,6 +3,7 @@ const router = express.Router();
 const asyncHandler = require('express-async-handler');
 const Match = require('../models/Match');
 const User = require('../models/User');
+const KundaliMatch = require('../models/KundaliMatch');
 const { protect } = require('../middleware/auth');
 const { getZodiacCompatibility, ELEMENTS } = require('../utils/astrology');
 const { calculateKundaliMatch } = require('../utils/kundali');
@@ -995,6 +996,7 @@ router.post('/ai-kundali-sync', protect, asyncHandler(async (req, res) => {
 
   const user1 = {
     ...currentUser?.toObject?.() || currentUser,
+    _id: currentUser?._id,
     name: currentUser?.name || 'You',
     dob: currentUser?.dob || new Date('1998-06-15'),
     birthTime: currentUser?.birthTime || '12:00 PM',
@@ -1003,6 +1005,7 @@ router.post('/ai-kundali-sync', protect, asyncHandler(async (req, res) => {
 
   const user2 = {
     ...rawOther,
+    _id: rawOther._id || rawOther.id || null,
     name: rawOther?.name || 'Match',
     dob: rawOther?.dob || new Date('1998-08-20'),
     birthTime: rawOther?.birthTime || '12:00 PM',
@@ -1012,15 +1015,63 @@ router.post('/ai-kundali-sync', protect, asyncHandler(async (req, res) => {
   const dob1 = typeof user1.dob === 'string' ? user1.dob.substring(0, 10) : new Date(user1.dob).toISOString().substring(0, 10);
   const dob2 = typeof user2.dob === 'string' ? user2.dob.substring(0, 10) : new Date(user2.dob).toISOString().substring(0, 10);
   
-  const hashKey = `${currentUser?._id || 'me'}_${rawOther._id || rawOther.id || 'target'}_${dob1}_${user1.birthTime}_${user1.birthCity}_${dob2}_${user2.birthTime}_${user2.birthCity}`.toLowerCase().replace(/[^a-z0-9_]/g, '');
+  const id1 = String(user1._id || 'me');
+  const id2 = String(user2._id || user2.name || 'target');
+  const pairKey = [id1, id2].sort().join('__');
+  const birthHash = `${dob1}_${user1.birthTime}_${user1.birthCity}__${dob2}_${user2.birthTime}_${user2.birthCity}`.toLowerCase().replace(/[^a-z0-9_]/g, '');
 
-  if (kundaliCalculationCache.has(hashKey)) {
-    return res.json({ success: true, ...kundaliCalculationCache.get(hashKey), cached: true });
+  // 1. Check MongoDB persistent storage for exact match with these birth details
+  try {
+    const existingMatch = await KundaliMatch.findOne({ pairKey, birthHash });
+    if (existingMatch) {
+      return res.json({
+        success: true,
+        score: existingMatch.score,
+        gunasMatched: existingMatch.gunasMatched,
+        maxGunas: existingMatch.maxGunas || 36,
+        recommendation: existingMatch.recommendation,
+        breakdown: existingMatch.breakdown,
+        astroNote: existingMatch.astroNote,
+        badges: existingMatch.badges,
+        whyText: existingMatch.whyText,
+        cached: true,
+        fromDb: true
+      });
+    }
+  } catch (dbErr) {
+    console.warn('[matches.js] DB cache lookup warning:', dbErr.message);
   }
 
+  // 2. Perform deep Kundali Milan via GPT
   const result = await getAiKundaliMatch(user1, user2, { useLlm: true });
-  kundaliCalculationCache.set(hashKey, result);
-  res.json({ success: true, ...result });
+
+  // 3. Persist to MongoDB for instant future renders
+  try {
+    await KundaliMatch.findOneAndUpdate(
+      { pairKey, birthHash },
+      {
+        pairKey,
+        birthHash,
+        user1: currentUser?._id,
+        user2: rawOther._id || rawOther.id || null,
+        score: result.score,
+        gunasMatched: result.gunasMatched,
+        maxGunas: result.maxGunas || 36,
+        recommendation: result.recommendation,
+        breakdown: result.breakdown,
+        astroNote: result.astroNote,
+        badges: result.badges,
+        whyText: result.whyText,
+        calculatedBy: 'GPT',
+        updatedAt: new Date()
+      },
+      { upsert: true, new: true }
+    );
+  } catch (saveErr) {
+    console.warn('[matches.js] DB save warning:', saveErr.message);
+  }
+
+  res.json({ success: true, ...result, cached: false });
 }));
 
 module.exports = router;
