@@ -197,20 +197,20 @@ Respond ONLY with a valid JSON object matching this schema:
   "whyText": string (2-3 sentences explaining why they are cosmically aligned)
 }`;
 
-  const userPrompt = `Match Details:
-Person 1 (${user1?.name || 'User 1'}):
-- Chandra Rashi (Moon Sign): ${chart1.chandraRashi} (Lord: ${chart1.rashiSwami})
-- Nakshatra: ${chart1.nakshatra} (Pada ${chart1.nakshatraPada})
-- Date of Birth: ${new Date(dob1).toISOString().split('T')[0]}, Mulank: ${mulank1}, Bhagyank: ${bhagyank1}
-- Birth Place: ${user1?.birthCity || 'India'}
+  const userPrompt = `Match Birth Details:
+Person 1:
+- Name: ${user1?.name || 'Person 1'}
+- Date of Birth: ${new Date(dob1).toISOString().split('T')[0]}
+- Time of Birth: ${user1?.birthTime || '12:00 PM'}
+- Place of Birth: ${user1?.birthCity || user1?.location || 'New Delhi, India'}
 
-Person 2 (${user2?.name || 'User 2'}):
-- Chandra Rashi (Moon Sign): ${chart2.chandraRashi} (Lord: ${chart2.rashiSwami})
-- Nakshatra: ${chart2.nakshatra} (Pada ${chart2.nakshatraPada})
-- Date of Birth: ${new Date(dob2).toISOString().split('T')[0]}, Mulank: ${mulank2}, Bhagyank: ${bhagyank2}
-- Birth Place: ${user2?.birthCity || 'India'}
+Person 2:
+- Name: ${user2?.name || 'Person 2'}
+- Date of Birth: ${new Date(dob2).toISOString().split('T')[0]}
+- Time of Birth: ${user2?.birthTime || '12:00 PM'}
+- Place of Birth: ${user2?.birthCity || user2?.location || 'New Delhi, India'}
 
-Calculate the 36 Gunas Ashtakoot Milan and return JSON.`;
+Using only these birth details, determine their Vedic Moon signs (Chandra Rashi), Nakshatras & Padas, calculate the authentic Vedic Ashtakoot 36 Guna Milan (Varna, Vashya, Tara, Yoni, Graha Maitri, Gana, Bhakoot, Nadi) and return JSON.`;
 
   const gptResult = await callLlmForText(systemPrompt, userPrompt);
 
