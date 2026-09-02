@@ -138,6 +138,59 @@ router.put('/me', protect, asyncHandler(async (req, res) => {
   }
   // ───────────────────────────────────────────────────────────────────────────
 
+  // ── Auto-alignment & Pass history cleaning on Orientation / Gender Change ──
+  const existingUser = await User.findById(req.user._id);
+  const oldGender = existingUser?.gender || '';
+  const oldOrientation = existingUser?.sexualOrientation || '';
+  const oldInterestedIn = existingUser?.interestedIn || '';
+
+  const isPrefUpdate =
+    (updates.gender !== undefined && updates.gender !== oldGender) ||
+    (updates.sexualOrientation !== undefined && updates.sexualOrientation !== oldOrientation) ||
+    (updates.interestedIn !== undefined && updates.interestedIn !== oldInterestedIn);
+
+  if (isPrefUpdate) {
+    const effectiveGender = updates.gender !== undefined ? updates.gender : oldGender;
+    const effectiveOrientation = updates.sexualOrientation !== undefined ? updates.sexualOrientation : oldOrientation;
+    const gStr = String(effectiveGender).toLowerCase();
+    const oStr = String(effectiveOrientation).toLowerCase();
+
+    // If interestedIn was not explicitly set, auto-infer from gender & orientation
+    if (updates.interestedIn === undefined) {
+      if ((gStr === 'man' || gStr === 'male') && oStr.includes('gay')) {
+        updates.interestedIn = 'Men';
+      } else if ((gStr === 'man' || gStr === 'male') && oStr.includes('straight')) {
+        updates.interestedIn = 'Women';
+      } else if ((gStr === 'woman' || gStr === 'female') && oStr.includes('lesbian')) {
+        updates.interestedIn = 'Women';
+      } else if ((gStr === 'woman' || gStr === 'female') && oStr.includes('straight')) {
+        updates.interestedIn = 'Men';
+      }
+    }
+
+    const effectiveInterestedIn = updates.interestedIn !== undefined ? updates.interestedIn : oldInterestedIn;
+    const tInt = String(effectiveInterestedIn).toLowerCase();
+
+    // Purge previous passes from opposite/mismatched genders
+    if (existingUser?.passes && existingUser.passes.length > 0) {
+      const passedUsers = await User.find({ _id: { $in: existingUser.passes } }).select('gender').lean();
+      const isTargetWoman = (g) => /^(woman|women|female|trans woman)$/i.test(String(g).trim());
+      const isTargetMan = (g) => /^(man|men|male|trans man)$/i.test(String(g).trim());
+
+      const validPassIds = [];
+      for (const pu of passedUsers) {
+        if (tInt.includes('women') || tInt.includes('woman') || tInt.includes('female')) {
+          if (isTargetWoman(pu.gender)) validPassIds.push(pu._id);
+        } else if (tInt.includes('men') || tInt.includes('man') || tInt.includes('male')) {
+          if (isTargetMan(pu.gender)) validPassIds.push(pu._id);
+        } else {
+          validPassIds.push(pu._id);
+        }
+      }
+      updates.passes = validPassIds;
+    }
+  }
+
   const user = await User.findByIdAndUpdate(req.user._id, updates, { new: true }).select('-password');
   res.json(user);
 }));

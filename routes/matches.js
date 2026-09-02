@@ -854,34 +854,19 @@ router.post('/rewind', protect, asyncHandler(async (req, res) => {
       foundIndex = i;
       restoredUser = candidate;
       break;
-    }
-  }
-
-  // If no gender match found, check remaining passes
-  if (foundIndex === -1 && currentUser.passes.length > 0) {
-    for (let i = currentUser.passes.length - 1; i >= 0; i--) {
-      const candidateId = currentUser.passes[i];
-      if (!candidateId) continue;
-      const candIdStr = candidateId.toString();
-      if (likedIds.includes(candIdStr) || blockedIds.includes(candIdStr) || matchedIds.includes(candIdStr)) {
-        currentUser.passes.splice(i, 1);
-        continue;
-      }
-      const candidate = await User.findById(candidateId).select('-password');
-      if (candidate) {
-        foundIndex = i;
-        restoredUser = candidate;
-        break;
-      } else {
-        currentUser.passes.splice(i, 1);
-      }
+    } else {
+      // Profile from previous orientation/gender preferences - purge from passes
+      currentUser.passes.splice(i, 1);
     }
   }
 
   if (foundIndex === -1 || !restoredUser) {
+    if (currentUser.isModified('passes')) {
+      await currentUser.save();
+    }
     return res.status(400).json({
       success: false,
-      message: 'No passed profiles to rewind'
+      message: 'No passed profiles matching your current preference to rewind'
     });
   }
 
