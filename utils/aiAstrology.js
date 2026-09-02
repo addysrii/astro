@@ -164,72 +164,46 @@ async function getAiKundaliMatch(user1, user2, options = {}) {
   let finalBadges = fallbackBadges;
   let finalWhyText = fallbackWhy;
 
-  // 5. Execute Guna matching & Ashtakoot analysis via GPT API
-  const systemPrompt = `You are an authentic Vedic Astrologer and Ashtakoot Kundali Milan calculation AI.
-Perform full 36 Guna Ashtakoot Kundali Milan between two individuals based on their Vedic Moon Signs (Chandra Rashi), Nakshatras, Padas, and Numerology.
+  // 5. Execute AI analysis & interpretation via GPT API based on authentic astrological parameters
+  const systemPrompt = `You are an authentic Vedic Astrologer and Ashtakoot Synastry analyst.
+You will receive the precise astronomical Vedic Moon Signs, Nakshatras, Numerology, and calculated 36 Guna Ashtakoot match between two individuals.
 
-Calculate the 8 Kootas (Total 36 Gunas):
-1. Varna (Work/Ego compatibility): 0 to 1 point
-2. Vashya (Mutual attraction & control): 0 to 2 points
-3. Tara (Destiny, health & longevity): 0 to 3 points
-4. Yoni (Physical & biological affinity): 0 to 4 points
-5. Graha Maitri (Mental & friendship harmony of Moon lords): 0 to 5 points
-6. Gana (Temperament harmony - Deva, Manushya, Rakshasa): 0 to 6 points
-7. Bhakoot (Emotional, romantic & family growth): 0 to 7 points
-8. Nadi (Genetic & physiological health compatibility - Adi, Madhya, Antya): 0 to 8 points
+Provide a personalized, insightful astrological synastry interpretation.
 
 Respond ONLY with a valid JSON object matching this schema:
 {
-  "gunasMatched": number (sum of the 8 kootas, between 0 and 36),
-  "recommendation": string ("Uttam Match (Excellent)", "Madhyam Match (Good)", "Average", or "Not Recommended"),
-  "breakdown": {
-    "varna": number (0 to 1),
-    "vashya": number (0 to 2),
-    "tara": number (0 to 3),
-    "yoni": number (0 to 4),
-    "maitri": number (0 to 5),
-    "gana": number (0 to 6),
-    "bhakoot": number (0 to 7),
-    "nadi": number (0 to 8)
-  },
-  "astroNote": string (2-3 sentences explaining their Vedic Moon sign & Numerology synergy),
-  "badges": array of 2-3 short strings,
-  "whyText": string (2-3 sentences explaining why they are cosmically aligned)
+  "recommendation": string ("Uttam Match ✦", "Madhyam Match", "Average", or "Needs Remedy"),
+  "astroNote": string (2-3 sentences explaining their Vedic Moon sign harmony, Lord relationship, and Numerology resonance),
+  "badges": array of 2-3 short distinctive tags (e.g. ["Moon Harmony ☽", "Deva Gana Sync", "Nadi Synergy"]),
+  "whyText": string (2-3 sentences explaining their unique cosmic strengths and relationship dynamics)
 }`;
 
-  const userPrompt = `Match Birth Details:
-Person 1:
-- Name: ${user1?.name || 'Person 1'}
-- Date of Birth: ${new Date(dob1).toISOString().split('T')[0]}
-- Time of Birth: ${user1?.birthTime || '12:00 PM'}
-- Place of Birth: ${user1?.birthCity || user1?.location || 'New Delhi, India'}
+  const userPrompt = `Match Details:
+Person 1 (${user1?.name || 'Person 1'}):
+- Chandra Rashi (Moon Sign): ${chart1.chandraRashi} (Lord: ${chart1.rashiSwami})
+- Nakshatra: ${chart1.nakshatra} (Pada ${chart1.nakshatraPada})
+- Date of Birth: ${new Date(dob1).toISOString().split('T')[0]}, Mulank: ${mulank1}, Bhagyank: ${bhagyank1}
+- Birth Place: ${user1?.birthCity || user1?.location || 'India'}
 
-Person 2:
-- Name: ${user2?.name || 'Person 2'}
-- Date of Birth: ${new Date(dob2).toISOString().split('T')[0]}
-- Time of Birth: ${user2?.birthTime || '12:00 PM'}
-- Place of Birth: ${user2?.birthCity || user2?.location || 'New Delhi, India'}
+Person 2 (${user2?.name || 'Person 2'}):
+- Chandra Rashi (Moon Sign): ${chart2.chandraRashi} (Lord: ${chart2.rashiSwami})
+- Nakshatra: ${chart2.nakshatra} (Pada ${chart2.nakshatraPada})
+- Date of Birth: ${new Date(dob2).toISOString().split('T')[0]}, Mulank: ${mulank2}, Bhagyank: ${bhagyank2}
+- Birth Place: ${user2?.birthCity || user2?.location || 'India'}
 
-Using only these birth details, determine their Vedic Moon signs (Chandra Rashi), Nakshatras & Padas, calculate the authentic Vedic Ashtakoot 36 Guna Milan (Varna, Vashya, Tara, Yoni, Graha Maitri, Gana, Bhakoot, Nadi) and return JSON.`;
+Calculated Ashtakoot Milan:
+- Total Gunas: ${localMatch.gunasMatched} / 36
+- Kootas Breakdown: Varna ${localMatch.breakdown.varna}/1, Vashya ${localMatch.breakdown.vashya}/2, Tara ${localMatch.breakdown.tara}/3, Yoni ${localMatch.breakdown.yoni}/4, Graha Maitri ${localMatch.breakdown.maitri}/5, Gana ${localMatch.breakdown.gana}/6, Bhakoot ${localMatch.breakdown.bhakoot}/7, Nadi ${localMatch.breakdown.nadi}/8
+
+Generate the personalized synastry insights and return JSON.`;
 
   const gptResult = await callLlmForText(systemPrompt, userPrompt);
 
-  if (gptResult && typeof gptResult.gunasMatched === 'number' && gptResult.breakdown) {
-    finalGunasMatched = Math.min(36, Math.max(0, gptResult.gunasMatched));
-    finalRecommendation = gptResult.recommendation || (finalGunasMatched >= 24 ? 'Uttam Match ✦' : (finalGunasMatched >= 18 ? 'Madhyam Match' : 'Average'));
-    finalBreakdown = {
-      varna: typeof gptResult.breakdown.varna === 'number' ? gptResult.breakdown.varna : localMatch.breakdown.varna,
-      vashya: typeof gptResult.breakdown.vashya === 'number' ? gptResult.breakdown.vashya : localMatch.breakdown.vashya,
-      tara: typeof gptResult.breakdown.tara === 'number' ? gptResult.breakdown.tara : localMatch.breakdown.tara,
-      yoni: typeof gptResult.breakdown.yoni === 'number' ? gptResult.breakdown.yoni : localMatch.breakdown.yoni,
-      maitri: typeof gptResult.breakdown.maitri === 'number' ? gptResult.breakdown.maitri : localMatch.breakdown.maitri,
-      gana: typeof gptResult.breakdown.gana === 'number' ? gptResult.breakdown.gana : localMatch.breakdown.gana,
-      bhakoot: typeof gptResult.breakdown.bhakoot === 'number' ? gptResult.breakdown.bhakoot : localMatch.breakdown.bhakoot,
-      nadi: typeof gptResult.breakdown.nadi === 'number' ? gptResult.breakdown.nadi : localMatch.breakdown.nadi,
-    };
-    finalAstroNote = gptResult.astroNote || fallbackNote;
-    finalBadges = Array.isArray(gptResult.badges) && gptResult.badges.length > 0 ? gptResult.badges : fallbackBadges;
-    finalWhyText = gptResult.whyText || fallbackWhy;
+  if (gptResult) {
+    if (gptResult.recommendation) finalRecommendation = gptResult.recommendation;
+    if (gptResult.astroNote) finalAstroNote = gptResult.astroNote;
+    if (Array.isArray(gptResult.badges) && gptResult.badges.length > 0) finalBadges = gptResult.badges;
+    if (gptResult.whyText) finalWhyText = gptResult.whyText;
   }
 
   const score = Math.max(0, Math.min(100, Math.round((finalGunasMatched / 36) * 100)));
