@@ -454,6 +454,21 @@ router.post('/like', protect, asyncHandler(async (req, res) => {
     throw new Error('Target user not found');
   }
 
+  // Prevent liking if already mutually matched
+  const existingMatch = await Match.findOne({
+    users: { $all: [currentUser._id, targetUserId] }
+  }).populate('users', 'name photos photo dob gender zodiacSign location profession bio mulank');
+
+  if (existingMatch) {
+    return res.json({
+      success: true,
+      isMatch: true,
+      alreadyMatched: true,
+      match: existingMatch,
+      message: 'You are already matched with this profile.'
+    });
+  }
+
   // Block sending likes if account is currently paused
   if (currentUser.isPaused) {
     return res.status(400).json({

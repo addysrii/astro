@@ -426,11 +426,13 @@ router.get('/likes-received', protect, asyncHandler(async (req, res) => {
   const activeMatches = await Match.find({ users: currentUser._id }).select('users').lean();
   const matchedUserIds = activeMatches.map(m => (m.users || []).find(u => u && u.toString() !== currentUser._id.toString())).filter(Boolean);
 
-  // Exclude blocked users (both directions)
+  // Exclude blocked users (both directions), already swiped users (likes/passes), and mutual matches
   const blockedIds = (currentUser.blockedUsers || []).map(id => id.toString());
+  const myLikes = (currentUser.likes || []).map(id => id.toString());
+  const myPasses = (currentUser.passes || []).map(id => id.toString());
   const blockedMe = await User.find({ blockedUsers: currentUser._id }).select('_id').lean();
   const blockedMeIds = blockedMe.map(u => u._id.toString());
-  const allExcludedIds = [...new Set([...matchedUserIds.map(String), ...blockedIds, ...blockedMeIds, currentUser._id.toString()])];
+  const allExcludedIds = [...new Set([...matchedUserIds.map(String), ...myLikes, ...myPasses, ...blockedIds, ...blockedMeIds, currentUser._id.toString()])];
 
   const parsePreferences = (val) => {
     if (!val) return { wantsWomen: false, wantsMen: false, wantsNonBinary: false, wantsEveryone: true };
