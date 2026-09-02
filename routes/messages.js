@@ -134,16 +134,14 @@ router.get('/thread/:userId', protect, asyncHandler(async (req, res) => {
   ]);
 
   if (!targetUser) {
-    res.status(404);
-    throw new Error('User not found');
+    return res.json([]);
   }
 
   const isBlocked = (currentUser?.blockedUsers && currentUser.blockedUsers.some(id => id.toString() === userId.toString())) ||
                     (targetUser?.blockedUsers && targetUser.blockedUsers.some(id => id.toString() === currentUserId.toString()));
 
   if (isBlocked) {
-    res.status(403);
-    throw new Error('Access denied');
+    return res.json([]);
   }
 
   const currentAllows = currentUser?.readReceiptsEnabled !== false;
@@ -165,16 +163,14 @@ router.get('/thread/:userId', protect, asyncHandler(async (req, res) => {
 router.post('/mark-read', protect, asyncHandler(async (req, res) => {
   const { targetUserId } = req.body;
   if (!targetUserId) {
-    res.status(400);
-    throw new Error('Missing targetUserId');
+    return res.json({ success: true, count: 0 });
   }
 
   const currentUser = await User.findById(req.user._id);
   const targetUser = await User.findById(targetUserId);
 
   if (!targetUser) {
-    res.status(404);
-    throw new Error('User not found');
+    return res.json({ success: true, count: 0 });
   }
 
   const currentAllows = currentUser.readReceiptsEnabled !== false;
