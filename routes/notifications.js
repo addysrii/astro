@@ -5,7 +5,7 @@ const { protect } = require('../middleware/auth');
 const Notification = require('../models/Notification');
 const User = require('../models/User');
 
-// Register push token
+// Register push token (automatically unsets this device token from any previous user accounts)
 router.post('/push-token', protect, asyncHandler(async (req, res) => {
   const { token } = req.body;
   if (!token) {
@@ -13,18 +13,37 @@ router.post('/push-token', protect, asyncHandler(async (req, res) => {
     throw new Error('Push token is required');
   }
 
+  // Ensure this physical device token is removed from all previous/other user accounts
+  await User.updateMany(
+    { _id: { $ne: req.user._id }, pushToken: token },
+    { $unset: { pushToken: 1 } }
+  );
+
   const updatedUser = await User.findByIdAndUpdate(req.user._id, { pushToken: token }, { new: true });
   res.json({ success: true, message: 'Push token updated successfully', pushToken: token });
 }));
 
-// Unregister / remove push token on logout
+// Unregister / remove push token on logout (supports both authenticated user and token-based cleanup)
 router.delete('/push-token', protect, asyncHandler(async (req, res) => {
-  await User.findByIdAndUpdate(req.user._id, { $unset: { pushToken: 1 } });
+  const { token } = req.body || {};
+  if (req.user?._id) {
+    await User.findByIdAndUpdate(req.user._id, { $unset: { pushToken: 1 } });
+  }
+  if (token) {
+    await User.updateMany({ pushToken: token }, { $unset: { pushToken: 1 } });
+  }
   res.json({ success: true, message: 'Push token removed successfully' });
 }));
 
-router.post('/remove-push-token', protect, asyncHandler(async (req, res) => {
-  await User.findByIdAndUpdate(req.user._id, { $unset: { pushToken: 1 } });
+router.post('/remove-push-token', asyncHandler(async (req, res) => {
+  const { token } = req.body || {};
+  const userId = req.user?._id;
+  if (userId) {
+    await User.findByIdAndUpdate(userId, { $unset: { pushToken: 1 } });
+  }
+  if (token) {
+    await User.updateMany({ pushToken: token }, { $unset: { pushToken: 1 } });
+  }
   res.json({ success: true, message: 'Push token removed successfully' });
 }));
 
