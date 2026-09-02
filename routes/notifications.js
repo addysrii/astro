@@ -4,6 +4,19 @@ const asyncHandler = require('express-async-handler');
 const { protect } = require('../middleware/auth');
 const Notification = require('../models/Notification');
 const User = require('../models/User');
+const jwt = require('jsonwebtoken');
+
+// Helper: extract userId from Bearer token without throwing on expiry/invalid
+const tryDecodeUserId = (req) => {
+  try {
+    const authHeader = req.headers?.authorization || '';
+    if (!authHeader.startsWith('Bearer ')) return null;
+    const decoded = jwt.verify(authHeader.split(' ')[1], process.env.JWT_SECRET || 'secret');
+    return decoded?.id || decoded?._id || null;
+  } catch (_) {
+    return null;
+  }
+};
 
 // Register push token (automatically unsets this device token from any previous user accounts)
 router.post('/push-token', protect, asyncHandler(async (req, res) => {
@@ -35,15 +48,28 @@ router.delete('/push-token', protect, asyncHandler(async (req, res) => {
   res.json({ success: true, message: 'Push token removed successfully' });
 }));
 
+// POST /remove-push-token — called on logout (no protect, but decodes JWT optionally)
 router.post('/remove-push-token', asyncHandler(async (req, res) => {
   const { token } = req.body || {};
-  const userId = req.user?._id;
+
+  // Try to identify user from Authorization header (token may already be invalidated client-side)
+  const userId = req.user?._id || tryDecodeUserId(req);
+
+  const ops = [];
   if (userId) {
-    await User.findByIdAndUpdate(userId, { $unset: { pushToken: 1 } });
+    ops.push(User.findByIdAndUpdate(userId, { $unset: { pushToken: 1 } }));
   }
   if (token) {
-    await User.updateMany({ pushToken: token }, { $unset: { pushToken: 1 } });
+    // Wipe the device push token from ANY user that has it registered
+    ops.push(User.updateMany({ pushToken: token }, { $unset: { pushToken: 1 } }));
   }
+
+  if (ops.length === 0) {
+    return res.status(400).json({ success: false, message: 'No user or token provided' });
+  }
+
+  await Promise.all(ops);
+  console.log(`[Push Cleanup] Removed push token — userId: ${userId}, deviceToken: ${token ? token.substring(0, 30) + '...' : 'none'}`);
   res.json({ success: true, message: 'Push token removed successfully' });
 }));
 
