@@ -154,6 +154,15 @@ router.get('/', protect, asyncHandler(async (req, res) => {
     const otherUser = (match.users || []).find(u => u && u._id && u._id.toString() !== currentUserId.toString());
     const otherId = otherUser ? otherUser._id.toString() : null;
     match.latestMessage = otherId ? (latestMsgMap.get(otherId) || null) : null;
+    if (otherUser && req.user) {
+      try {
+        const comp = computeCompatibility(req.user, otherUser);
+        match.score = match.score || comp.score;
+        match.gunasMatched = match.gunasMatched !== undefined ? match.gunasMatched : comp.gunasMatched;
+        match.astroNote = match.astroNote || comp.astroNote;
+        match.badges = match.badges || comp.badges;
+      } catch (e) { }
+    }
     return match;
   });
 
