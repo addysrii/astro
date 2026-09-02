@@ -32,7 +32,8 @@ async function callLlmForText(systemPrompt, userPrompt) {
           { role: 'system', content: systemPrompt },
           { role: 'user', content: userPrompt }
         ],
-        temperature: 0.7,
+        temperature: 0.0,
+        seed: 42,
         max_tokens: 600
       })
     });

@@ -985,6 +985,9 @@ router.post('/unmatch', protect, asyncHandler(async (req, res) => {
   });
 }));
 
+// In-memory cache for deterministic 36 Guna calculations
+const kundaliCalculationCache = new Map();
+
 // POST /api/matches/ai-kundali-sync - Compute Deterministic Ashtakoot 36 Guna Milan + LLM explanation
 router.post('/ai-kundali-sync', protect, asyncHandler(async (req, res) => {
   const currentUser = await User.findById(req.user._id);
@@ -995,7 +998,17 @@ router.post('/ai-kundali-sync', protect, asyncHandler(async (req, res) => {
     throw new Error('Both users must have a valid date of birth (dob) for Ashtakoot Kundali matching.');
   }
 
+  const dob1 = typeof currentUser.dob === 'string' ? currentUser.dob.substring(0, 10) : new Date(currentUser.dob).toISOString().substring(0, 10);
+  const dob2 = typeof otherUser.dob === 'string' ? otherUser.dob.substring(0, 10) : new Date(otherUser.dob).toISOString().substring(0, 10);
+  
+  const hashKey = `${currentUser._id}_${otherUser._id || otherUser.id || 'target'}_${dob1}_${currentUser.birthTime || ''}_${currentUser.birthCity || ''}_${dob2}_${otherUser.birthTime || ''}_${otherUser.birthCity || ''}`.toLowerCase().replace(/[^a-z0-9_]/g, '');
+
+  if (kundaliCalculationCache.has(hashKey)) {
+    return res.json({ success: true, ...kundaliCalculationCache.get(hashKey), cached: true });
+  }
+
   const result = await getAiKundaliMatch(currentUser, otherUser, { useLlm: true });
+  kundaliCalculationCache.set(hashKey, result);
   res.json({ success: true, ...result });
 }));
 
