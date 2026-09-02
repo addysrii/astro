@@ -748,6 +748,24 @@ router.post('/superlike', protect, asyncHandler(async (req, res) => {
   });
 }));
 
+// POST Revisit passes / clear pass history
+router.post('/revisit', protect, asyncHandler(async (req, res) => {
+  const currentUser = await User.findById(req.user._id);
+  if (!currentUser) {
+    res.status(404);
+    throw new Error('User not found');
+  }
+
+  // Clear passes so user can re-explore previously passed profiles
+  currentUser.passes = [];
+  await currentUser.save();
+
+  res.json({
+    success: true,
+    message: 'Pass history reset! Re-exploring profiles.'
+  });
+}));
+
 // POST Rewind last passed user
 router.post('/rewind', protect, asyncHandler(async (req, res) => {
   const { getUserTierPermissions } = require('../utils/tierLimits');
