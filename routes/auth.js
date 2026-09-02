@@ -121,6 +121,50 @@ const sendVerificationEmail = async (toEmail, otp) => {
   }
 };
 
+const sendResetPasswordEmail = async (toEmail, otp) => {
+  const mailOptions = {
+    from: process.env.EMAIL_FROM || '"Aura Dating App" <no-reply@aura-app.com>',
+    to: toEmail,
+    subject: `${otp} is your Aura Password Reset Code`,
+    html: `
+      <div style="font-family: Arial, sans-serif; max-width: 500px; margin: 0 auto; padding: 24px; border: 1px solid #e0e0e0; border-radius: 12px;">
+        <h2 style="color: #6C4DFF; text-align: center; margin-bottom: 24px;">Aura Dating App</h2>
+        <p style="font-size: 16px; color: #333;">Hello,</p>
+        <p style="font-size: 16px; color: #333;">You requested to reset your password. Your 6-digit password reset code is:</p>
+        <div style="background-color: #F4F0FF; border-radius: 8px; padding: 16px; text-align: center; margin: 20px 0;">
+          <span style="font-size: 32px; font-weight: bold; letter-spacing: 6px; color: #6C4DFF;">${otp}</span>
+        </div>
+        <p style="font-size: 14px; color: #666;">This code is valid for 15 minutes. If you did not request this password reset, please ignore this email.</p>
+      </div>
+    `,
+  };
+
+  try {
+    let activeTransporter = mailTransporter;
+    if (!activeTransporter) {
+      const testAccount = await nodemailer.createTestAccount();
+      activeTransporter = nodemailer.createTransport({
+        host: 'smtp.ethereal.email',
+        port: 587,
+        secure: false,
+        auth: {
+          user: testAccount.user,
+          pass: testAccount.pass,
+        },
+      });
+    }
+
+    const info = await activeTransporter.sendMail(mailOptions);
+    console.log(`[Email Service] Password reset email dispatched to ${toEmail}`);
+    const previewUrl = nodemailer.getTestMessageUrl(info);
+    if (previewUrl) {
+      console.log(`[Email Service Password Reset Preview URL]: ${previewUrl}`);
+    }
+  } catch (e) {
+    console.error(`[Email Service Error] Failed to send reset email to ${toEmail}:`, e.message);
+  }
+};
+
 // Helper to extract authenticated user from optional Bearer token header
 const getAuthUserFromRequest = async (req) => {
   if (req.headers.authorization && req.headers.authorization.startsWith('Bearer')) {
@@ -558,6 +602,105 @@ router.post('/verify-otp', otpVerifyLimiter, asyncHandler(async (req, res) => {
   res.json({
     token,
     user: userResponse
+  });
+}));
+
+// ── POST /api/auth/forgot-password ──────────────────────────────────────────
+router.post('/forgot-password', otpSendLimiter, asyncHandler(async (req, res) => {
+  const { email } = req.body;
+  if (!email || !email.includes('@')) {
+    res.status(400);
+    throw new Error('Please enter a valid email address');
+  }
+
+  const cleanEmail = email.trim().toLowerCase();
+  const user = await User.findOne({ email: cleanEmail });
+
+  if (!user) {
+    res.status(400);
+    throw new Error('No account found with this email address. Please check your email or sign up.');
+  }
+
+  if (user.isBanned) {
+    res.status(403);
+    throw new Error('Your account has been suspended by administration.');
+  }
+
+  // Generate 6-digit Reset OTP
+  const resetOtp = Math.floor(100000 + Math.random() * 900000).toString();
+  const resetOtpExpires = new Date(Date.now() + 15 * 60 * 1000); // 15 minutes
+
+  user.resetPasswordOtp = resetOtp;
+  user.resetPasswordOtpExpires = resetOtpExpires;
+  await user.save();
+
+  // Send email asynchronously
+  sendResetPasswordEmail(cleanEmail, resetOtp).catch(() => {});
+
+  res.json({
+    success: true,
+    message: 'Password reset code sent to your email',
+    email: cleanEmail,
+  });
+}));
+
+// ── POST /api/auth/reset-password ────────────────────────────────────────────
+router.post('/reset-password', otpVerifyLimiter, asyncHandler(async (req, res) => {
+  const { email, otp, newPassword } = req.body;
+  if (!email || !otp || !newPassword) {
+    res.status(400);
+    throw new Error('Please provide email, verification code, and new password');
+  }
+
+  if (newPassword.length < 6) {
+    res.status(400);
+    throw new Error('New password must be at least 6 characters');
+  }
+
+  const cleanEmail = email.trim().toLowerCase();
+  const user = await User.findOne({ email: cleanEmail });
+
+  if (!user) {
+    res.status(400);
+    throw new Error('User account not found');
+  }
+
+  if (user.isBanned) {
+    res.status(403);
+    throw new Error('Your account has been suspended by administration.');
+  }
+
+  const isOtpValid = user.resetPasswordOtp &&
+    user.resetPasswordOtp === String(otp).trim() &&
+    user.resetPasswordOtpExpires &&
+    user.resetPasswordOtpExpires > new Date();
+
+  if (!isOtpValid) {
+    res.status(400);
+    throw new Error('Invalid or expired password reset code');
+  }
+
+  const salt = await bcrypt.genSalt(10);
+  user.password = await bcrypt.hash(newPassword, salt);
+  user.resetPasswordOtp = undefined;
+  user.resetPasswordOtpExpires = undefined;
+  user.emailVerified = true;
+  await user.save();
+
+  const token = signToken({ id: user._id });
+  const userResponse = user.toObject();
+  userResponse.id = user._id.toString();
+  delete userResponse.password;
+  delete userResponse.emailOtp;
+  delete userResponse.emailOtpExpires;
+  delete userResponse.resetPasswordOtp;
+  delete userResponse.resetPasswordOtpExpires;
+
+  res.json({
+    success: true,
+    message: 'Password reset successfully!',
+    token,
+    user: userResponse,
   });
 }));
 

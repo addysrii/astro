@@ -11,6 +11,8 @@ const userSchema = new mongoose.Schema({
   otpExpires: { type: Date },
   emailOtp: { type: String },
   emailOtpExpires: { type: Date },
+  resetPasswordOtp: { type: String },
+  resetPasswordOtpExpires: { type: Date },
   emailVerified: { type: Boolean, default: false },
   dob: { type: Date },
   gender: { type: String },
