@@ -33,10 +33,10 @@ const optionalAuth = asyncHandler(async (req, res, next) => {
 
 const PLAN_PRICES_INR = {
   Free: 0,
-  Monthly: 899,
+  Monthly: 10,
   '3Month': 2499,
   Annual: 8999,
-  Premium: 899,
+  Premium: 10,
   Elite: 1499,
   'Elite3Month': 3999,
   'EliteAnnual': 9999,
@@ -86,7 +86,7 @@ const createOrderHandler = asyncHandler(async (req, res) => {
     }
   } else {
     const cleanPlanName = (planSelected || '').split('·')[0].trim() || 'Premium';
-    const amountInRupees = PLAN_PRICES_INR[cleanPlanName] || 699;
+    const amountInRupees = PLAN_PRICES_INR[cleanPlanName] || 10;
     amountInPaise = amountInRupees * 100;
   }
 
@@ -170,7 +170,7 @@ router.post('/create-order', optionalAuth, createOrderHandler);
  */
 router.get('/razorpay/checkout/:orderId', asyncHandler(async (req, res) => {
   const { orderId } = req.params;
-  const { userId, plan = 'Premium · 1 Month', amount = '699' } = req.query;
+  const { userId, plan = 'Premium · 1 Month', amount = '10' } = req.query;
   const keyId = process.env.RAZORPAY_KEY_ID || 'rzp_test_TUqZtwoJ6Rl5zl';
 
   let customerName = 'Aura Member';
@@ -188,7 +188,7 @@ router.get('/razorpay/checkout/:orderId', asyncHandler(async (req, res) => {
     } catch (e) {}
   }
 
-  const amountInRupees = parseFloat(amount) || 699;
+  const amountInRupees = parseFloat(amount) || 10;
   const amountInPaise = Math.round(amountInRupees * 100);
 
   const html = `<!DOCTYPE html>
@@ -498,7 +498,7 @@ const verifyPaymentHandler = asyncHandler(async (req, res) => {
   const durationDays = getBillingDurationDays(planSelected);
   const now = new Date();
   const periodEndDate = new Date(now.getTime() + durationDays * 24 * 60 * 60 * 1000);
-  const planAmount = parseFloat(amount) || PLAN_PRICES_INR[cleanTierId] || 699;
+  const planAmount = parseFloat(amount) || PLAN_PRICES_INR[cleanTierId] || 10;
 
   let subDoc = null;
   let updatedUser = req.user;
@@ -589,7 +589,7 @@ router.get('/subscription/status', optionalAuth, asyncHandler(async (req, res) =
     autoRenew: user?.autoRenew !== false,
     nextBillingDate: user?.nextBillingDate || (sub ? sub.nextBillingDate : null),
     subscriptionExpiresAt: user?.subscriptionExpiresAt || (sub ? sub.currentPeriodEnd : null),
-    amount: sub?.amount || 699,
+    amount: sub?.amount || 10,
     paymentMethod: sub?.paymentMethod || 'Razorpay (UPI & Cards)',
     subscription: sub
   });
