@@ -993,6 +993,15 @@ const kundaliCalculationCache = new Map();
 router.post('/ai-kundali-sync', protect, asyncHandler(async (req, res) => {
   const currentUser = await User.findById(req.user._id);
   const rawOther = req.body.otherUser || {};
+  const targetId = rawOther._id || rawOther.id;
+
+  let targetUserDoc = null;
+  if (targetId) {
+    try {
+      targetUserDoc = await User.findById(targetId).lean();
+    } catch (e) {}
+  }
+  const resolvedOther = targetUserDoc || rawOther;
 
   const user1 = {
     ...currentUser?.toObject?.() || currentUser,
@@ -1004,12 +1013,12 @@ router.post('/ai-kundali-sync', protect, asyncHandler(async (req, res) => {
   };
 
   const user2 = {
-    ...rawOther,
-    _id: rawOther._id || rawOther.id || null,
-    name: rawOther?.name || 'Match',
-    dob: rawOther?.dob || new Date('1998-08-20'),
-    birthTime: rawOther?.birthTime || '12:00 PM',
-    birthCity: rawOther?.birthCity || rawOther?.location || 'New Delhi, India'
+    ...resolvedOther,
+    _id: resolvedOther._id || resolvedOther.id || null,
+    name: resolvedOther?.name || 'Match',
+    dob: resolvedOther?.dob || new Date('1998-08-20'),
+    birthTime: resolvedOther?.birthTime || '12:00 PM',
+    birthCity: resolvedOther?.birthCity || resolvedOther?.location || 'New Delhi, India'
   };
 
   const dob1 = typeof user1.dob === 'string' ? user1.dob.substring(0, 10) : new Date(user1.dob).toISOString().substring(0, 10);
