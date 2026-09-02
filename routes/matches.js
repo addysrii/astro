@@ -1020,26 +1020,30 @@ router.post('/ai-kundali-sync', protect, asyncHandler(async (req, res) => {
   const pairKey = [id1, id2].sort().join('__');
   const birthHash = `${dob1}_${user1.birthTime}_${user1.birthCity}__${dob2}_${user2.birthTime}_${user2.birthCity}`.toLowerCase().replace(/[^a-z0-9_]/g, '');
 
-  // 1. Check MongoDB persistent storage for exact match with these birth details
-  try {
-    const existingMatch = await KundaliMatch.findOne({ pairKey, birthHash });
-    if (existingMatch) {
-      return res.json({
-        success: true,
-        score: existingMatch.score,
-        gunasMatched: existingMatch.gunasMatched,
-        maxGunas: existingMatch.maxGunas || 36,
-        recommendation: existingMatch.recommendation,
-        breakdown: existingMatch.breakdown,
-        astroNote: existingMatch.astroNote,
-        badges: existingMatch.badges,
-        whyText: existingMatch.whyText,
-        cached: true,
-        fromDb: true
-      });
+  const forceRecalculate = req.body.forceRecalculate === true;
+
+  // 1. Check MongoDB persistent storage for exact match with these birth details (unless force recalculating)
+  if (!forceRecalculate) {
+    try {
+      const existingMatch = await KundaliMatch.findOne({ pairKey, birthHash });
+      if (existingMatch) {
+        return res.json({
+          success: true,
+          score: existingMatch.score,
+          gunasMatched: existingMatch.gunasMatched,
+          maxGunas: existingMatch.maxGunas || 36,
+          recommendation: existingMatch.recommendation,
+          breakdown: existingMatch.breakdown,
+          astroNote: existingMatch.astroNote,
+          badges: existingMatch.badges,
+          whyText: existingMatch.whyText,
+          cached: true,
+          fromDb: true
+        });
+      }
+    } catch (dbErr) {
+      console.warn('[matches.js] DB cache lookup warning:', dbErr.message);
     }
-  } catch (dbErr) {
-    console.warn('[matches.js] DB cache lookup warning:', dbErr.message);
   }
 
   // 2. Perform deep Kundali Milan via GPT
