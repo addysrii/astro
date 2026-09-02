@@ -251,9 +251,23 @@ router.post('/pause', protect, asyncHandler(async (req, res) => {
   });
 }));
 
+// Helper to normalize moderation tags from reasons
+function normalizeModerationTag(reason, actionType = 'REPORT') {
+  const r = String(reason || '').toLowerCase();
+  if (r.includes('spam') || r.includes('scam') || r.includes('money') || r.includes('crypto') || r.includes('financial') || r.includes('solicit')) return 'SPAM_SCAM';
+  if (r.includes('fake') || r.includes('catfish') || r.includes('stolen') || r.includes('impersonat')) return 'FAKE_PROFILE';
+  if (r.includes('inappropriate') || r.includes('nude') || r.includes('explicit') || r.includes('photo')) return 'INAPPROPRIATE_CONTENT';
+  if (r.includes('harass') || r.includes('abusive') || r.includes('disrespect') || r.includes('threat') || r.includes('offensive')) return 'HARASSMENT_ABUSE';
+  if (r.includes('underage') || r.includes('minor')) return 'UNDERAGE_FLAG';
+  if (r.includes('commercial') || r.includes('promo') || r.includes('seller') || r.includes('ad')) return 'COMMERCIAL_PROMO';
+  if (actionType === 'UNMATCH') return 'UNMATCHED_DISINTEREST';
+  if (actionType === 'BLOCK') return 'BLOCKED_USER';
+  return 'COMMUNITY_FLAG';
+}
+
 // POST /api/users/block
 router.post('/block', protect, asyncHandler(async (req, res) => {
-  const { targetUserId } = req.body;
+  const { targetUserId, reason, comments } = req.body;
   if (!targetUserId) {
     res.status(400);
     throw new Error('Target user ID is required');
@@ -264,6 +278,30 @@ router.post('/block', protect, asyncHandler(async (req, res) => {
   if (!isAlreadyBlocked) {
     currentUser.blockedUsers.push(targetUserId);
     await currentUser.save();
+  }
+
+  // Record moderation block tag on target user profile
+  const tag = normalizeModerationTag(reason || 'Blocked', 'BLOCK');
+  const targetUser = await User.findById(targetUserId);
+  if (targetUser) {
+    targetUser.moderationTags = targetUser.moderationTags || [];
+    if (!targetUser.moderationTags.includes(tag)) {
+      targetUser.moderationTags.push(tag);
+    }
+    targetUser.moderationReports = targetUser.moderationReports || [];
+    targetUser.moderationReports.push({
+      reporter: req.user._id,
+      actionType: 'BLOCK',
+      reason: reason || 'Blocked by user',
+      tag,
+      comments: comments || '',
+      createdAt: new Date()
+    });
+    targetUser.blockCount = (targetUser.blockCount || 0) + 1;
+    if (targetUser.blockCount >= 5) {
+      targetUser.isFlagged = true;
+    }
+    await targetUser.save();
   }
 
   // Delete mutual match if it exists
@@ -283,13 +321,39 @@ router.post('/report', protect, asyncHandler(async (req, res) => {
     throw new Error('Target user ID and reason are required');
   }
 
+  const tag = normalizeModerationTag(reason, 'REPORT');
   const fs = require('fs');
   const path = require('path');
   const reportLogPath = path.join(__dirname, '../reports.log');
-  const reportEntry = `${new Date().toISOString()} | Reporter: ${req.user._id} | Reported: ${targetUserId} | Reason: ${reason} | Comments: ${comments || 'None'}\n`;
+  const reportEntry = `${new Date().toISOString()} | Tag: [${tag}] | Reporter: ${req.user._id} | Reported: ${targetUserId} | Reason: ${reason} | Comments: ${comments || 'None'}\n`;
 
   fs.appendFileSync(reportLogPath, reportEntry);
   console.log(`[Safety Report] ${reportEntry.trim()}`);
+
+  // Save moderation report & tag to target user profile for fraud/spam tracking
+  const targetUser = await User.findById(targetUserId);
+  if (targetUser) {
+    targetUser.moderationTags = targetUser.moderationTags || [];
+    if (!targetUser.moderationTags.includes(tag)) {
+      targetUser.moderationTags.push(tag);
+    }
+    targetUser.moderationReports = targetUser.moderationReports || [];
+    targetUser.moderationReports.push({
+      reporter: req.user._id,
+      actionType: 'REPORT',
+      reason,
+      tag,
+      comments: comments || '',
+      createdAt: new Date()
+    });
+    targetUser.reportCount = (targetUser.reportCount || 0) + 1;
+    
+    // Auto-flag high-risk accounts
+    if (targetUser.reportCount >= 2 || ['SPAM_SCAM', 'FAKE_PROFILE', 'UNDERAGE_FLAG'].includes(tag)) {
+      targetUser.isFlagged = true;
+    }
+    await targetUser.save();
+  }
 
   // Automatically add the reported user to the blocklist for safety
   const currentUser = await User.findById(req.user._id);
@@ -305,7 +369,7 @@ router.post('/report', protect, asyncHandler(async (req, res) => {
     });
   }
 
-  res.json({ success: true, message: 'User reported and blocked successfully' });
+  res.json({ success: true, message: 'User reported and blocked successfully', tag });
 }));
 
 // GET /api/users/compatibilities/:targetUserId

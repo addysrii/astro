@@ -148,6 +148,19 @@ const userSchema = new mongoose.Schema({
     personalityBadges: [{ type: String }],
     completionRewardClaimed: { type: Boolean, default: false }
   },
+  moderationTags: [{ type: String }],
+  moderationReports: [{
+    reporter: { type: mongoose.Schema.Types.ObjectId, ref: 'User' },
+    actionType: { type: String, enum: ['REPORT', 'BLOCK', 'UNMATCH'] },
+    reason: { type: String },
+    tag: { type: String },
+    comments: { type: String },
+    createdAt: { type: Date, default: Date.now }
+  }],
+  reportCount: { type: Number, default: 0 },
+  blockCount: { type: Number, default: 0 },
+  unmatchCount: { type: Number, default: 0 },
+  isFlagged: { type: Boolean, default: false },
   createdAt: { type: Date, default: Date.now }
 });
 

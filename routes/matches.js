@@ -953,14 +953,44 @@ router.post('/unmatch', protect, asyncHandler(async (req, res) => {
     ]
   });
 
-  // 5. If reason provided, log to safety reports
+  // 5. If reason provided, log to safety reports and save moderation tags to target user profile
   if (reason) {
     try {
+      const r = String(reason || '').toLowerCase();
+      let tag = 'UNMATCHED_DISINTEREST';
+      if (r.includes('spam') || r.includes('scam') || r.includes('money') || r.includes('crypto')) tag = 'SPAM_SCAM';
+      else if (r.includes('fake') || r.includes('catfish') || r.includes('stolen')) tag = 'FAKE_PROFILE';
+      else if (r.includes('inappropriate') || r.includes('nude') || r.includes('explicit')) tag = 'INAPPROPRIATE_CONTENT';
+      else if (r.includes('harass') || r.includes('abusive') || r.includes('offensive')) tag = 'HARASSMENT_ABUSE';
+      else if (r.includes('underage')) tag = 'UNDERAGE_FLAG';
+
       const fs = require('fs');
       const path = require('path');
       const logPath = path.join(__dirname, '../reports.log');
-      const entry = `${new Date().toISOString()} | UNMATCH | User: ${currentUserId} | Target: ${resolvedTargetId} | Reason: ${reason} | Comments: ${comments || 'None'}\n`;
+      const entry = `${new Date().toISOString()} | Tag: [${tag}] | UNMATCH | User: ${currentUserId} | Target: ${resolvedTargetId} | Reason: ${reason} | Comments: ${comments || 'None'}\n`;
       fs.appendFileSync(logPath, entry);
+
+      if (targetUser) {
+        targetUser.moderationTags = targetUser.moderationTags || [];
+        if (!targetUser.moderationTags.includes(tag)) {
+          targetUser.moderationTags.push(tag);
+        }
+        targetUser.moderationReports = targetUser.moderationReports || [];
+        targetUser.moderationReports.push({
+          reporter: currentUserId,
+          actionType: 'UNMATCH',
+          reason,
+          tag,
+          comments: comments || '',
+          createdAt: new Date()
+        });
+        targetUser.unmatchCount = (targetUser.unmatchCount || 0) + 1;
+        if (['SPAM_SCAM', 'FAKE_PROFILE', 'HARASSMENT_ABUSE'].includes(tag)) {
+          targetUser.reportCount = (targetUser.reportCount || 0) + 1;
+          if (targetUser.reportCount >= 3) targetUser.isFlagged = true;
+        }
+        await targetUser.save();
+      }
     } catch (e) {}
   }
 
