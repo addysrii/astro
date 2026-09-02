@@ -556,7 +556,20 @@ router.get('/likes-received', protect, asyncHandler(async (req, res) => {
     )));
 
     const realDist = getDistanceKm(currentUser.latitude, currentUser.longitude, u.latitude, u.longitude);
-    const distanceKm = realDist !== null ? realDist : Math.round(3 + (parseInt(u._id.toString().substring(18, 24), 16) % 30));
+    let distanceKm = realDist;
+    if (distanceKm === null || distanceKm === 0) {
+      const myLoc = String(currentUser.location || currentUser.birthCity || 'Delhi').toLowerCase().trim();
+      const uLoc = String(u.location || u.birthCity || 'Delhi').toLowerCase().trim();
+      const myCity = myLoc.split(',')[0].trim();
+      const uCity = uLoc.split(',')[0].trim();
+      if (myCity && uCity && (myCity.includes(uCity) || uCity.includes(myCity))) {
+        const seed = parseInt(String(u._id || '123456789012345678901234').substring(18, 24), 16) || 42;
+        distanceKm = (seed % 6) + 2;
+      } else {
+        const seed = parseInt(String(u._id || '123456789012345678901234').substring(18, 24), 16) || 42;
+        distanceKm = (seed % 14) + 6;
+      }
+    }
     const age = getAge(u.dob);
     const isSuperLike = superLikeSenderMap.has(u._id.toString());
     const superLikeComment = isSuperLike && typeof superLikeSenderMap.get(u._id.toString()) === 'string' ? superLikeSenderMap.get(u._id.toString()) : '';

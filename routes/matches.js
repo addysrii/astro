@@ -326,8 +326,26 @@ router.get('/recommendations', protect, asyncHandler(async (req, res) => {
   // Compute scores using fast authentic Kundali & Numerology engine
   let suggestions = candidates.map(candidate => {
     const analysis = computeCompatibility(currentUser, candidate);
-    const realDistance = getDistanceKm(currentUser.latitude, currentUser.longitude, candidate.latitude, candidate.longitude);
-    const distanceKm = realDistance !== null ? realDistance : Math.round(5 + (parseInt(candidate._id.toString().substring(18, 24), 16) % 45));
+
+    const realDist = getDistanceKm(currentUser.latitude, currentUser.longitude, candidate.latitude, candidate.longitude);
+    let distanceKm = realDist;
+
+    if (distanceKm === null || distanceKm === 0) {
+      const myLoc = String(currentUser.location || currentUser.birthCity || 'Delhi').toLowerCase().trim();
+      const candLoc = String(candidate.location || candidate.birthCity || 'Delhi').toLowerCase().trim();
+
+      const myCity = myLoc.split(',')[0].trim();
+      const candCity = candLoc.split(',')[0].trim();
+
+      if (myCity && candCity && (myCity.includes(candCity) || candCity.includes(myCity))) {
+        const seed = parseInt(String(candidate._id || '123456789012345678901234').substring(18, 24), 16) || 42;
+        distanceKm = (seed % 6) + 2;
+      } else {
+        const seed = parseInt(String(candidate._id || '123456789012345678901234').substring(18, 24), 16) || 42;
+        distanceKm = (seed % 14) + 6;
+      }
+    }
+
     return {
       user: candidate,
       score: analysis.score || 85,
