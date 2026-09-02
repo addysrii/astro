@@ -27,8 +27,9 @@ const dynamicCache = new Map();
  * Normalizes birthplace text into latitude, longitude, timezone, and UTC offset minutes
  */
 async function resolveLocation(cityInput) {
+  const fallback = LOCATION_DATABASE['new delhi'];
   if (!cityInput || typeof cityInput !== 'string' || !cityInput.trim()) {
-    throw new Error('Birth city/location is required for Vedic calculations.');
+    return fallback;
   }
 
   const clean = cityInput.trim().toLowerCase();

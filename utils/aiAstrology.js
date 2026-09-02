@@ -54,20 +54,21 @@ async function callLlmForText(systemPrompt, userPrompt) {
  * Computes deterministic Vedic Birth Chart & requests LLM for astrological summary
  */
 async function getAiVedicBirthChart(userData) {
-  if (!userData?.dob) {
-    throw new Error('Date of birth (dob) is required for Vedic calculation.');
-  }
-  if (!userData?.birthCity) {
-    throw new Error('Birth city (birthCity) is required for Vedic calculation.');
-  }
+  const safeData = {
+    ...userData,
+    name: userData?.name || 'User',
+    dob: userData?.dob || new Date('1998-06-15'),
+    birthTime: userData?.birthTime || '12:00 PM',
+    birthCity: userData?.birthCity || userData?.location || 'New Delhi, India'
+  };
 
   // 1. Astronomical Calculation
-  const chart = await calculateVedicBirthChart(userData);
+  const chart = await calculateVedicBirthChart(safeData);
 
   // 2. Numerology
-  const mulank = getMulank(userData.dob);
-  const bhagyank = getBhagyank(userData.dob);
-  const namank = getNamank(userData.name);
+  const mulank = getMulank(safeData.dob);
+  const bhagyank = getBhagyank(safeData.dob);
+  const namank = getNamank(safeData.name);
 
   // 3. Natural Language Interpretation via LLM
   const systemPrompt = `You are an authentic Vedic Astrologer AI.
@@ -79,7 +80,7 @@ Respond ONLY with a JSON object:
 }`;
 
   const userPrompt = `Vedic Birth Chart:
-Name: ${userData.name || 'User'}
+Name: ${safeData.name}
 Surya Rashi (Sun Sign): ${chart.suryaRashi}
 Chandra Rashi (Moon Sign): ${chart.chandraRashi}
 Nakshatra: ${chart.nakshatra} (Pada ${chart.nakshatraPada})
@@ -119,21 +120,21 @@ Mulank: ${mulank}, Bhagyank: ${bhagyank}, Namank: ${namank}`;
  * Computes Ashtakoot 36 Guna Milan & Cosmic Compatibility directly via GPT API
  */
 async function getAiKundaliMatch(user1, user2, options = {}) {
-  const dob1 = user1?.dob || new Date('1998-01-01');
-  const dob2 = user2?.dob || new Date('1998-05-15');
+  const dob1 = user1?.dob || new Date('1998-06-15');
+  const dob2 = user2?.dob || new Date('1998-08-20');
 
   // 1. Compute Astronomical Vedic charts for both users to provide precise Nakshatra/Moon data to GPT
   const chart1 = await calculateVedicBirthChart({
     dob: dob1,
-    birthTime: user1?.birthTime || '12:00',
-    birthCity: user1?.birthCity || 'New Delhi',
+    birthTime: user1?.birthTime || '12:00 PM',
+    birthCity: user1?.birthCity || user1?.location || 'New Delhi, India',
     name: user1?.name || 'User 1'
   });
 
   const chart2 = await calculateVedicBirthChart({
     dob: dob2,
-    birthTime: user2?.birthTime || '12:00',
-    birthCity: user2?.birthCity || 'New Delhi',
+    birthTime: user2?.birthTime || '12:00 PM',
+    birthCity: user2?.birthCity || user2?.location || 'New Delhi, India',
     name: user2?.name || 'User 2'
   });
 

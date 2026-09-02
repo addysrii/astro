@@ -29,27 +29,20 @@ const NAKSHATRAS = [
  * Parses DOB and 12-hour / 24-hour birth time string accurately into Local components
  */
 function parseDateTime(dobInput, birthTimeInput) {
-  if (!dobInput) {
-    throw new Error('Date of Birth is required.');
-  }
+  let year = 1998, month = 6, day = 15;
 
-  let year, month, day;
   if (typeof dobInput === 'string') {
     const cleanDob = dobInput.substring(0, 10); // Extract YYYY-MM-DD
     const parts = cleanDob.split('-');
     if (parts.length === 3) {
-      year = parseInt(parts[0], 10);
-      month = parseInt(parts[1], 10);
-      day = parseInt(parts[2], 10);
+      year = parseInt(parts[0], 10) || 1998;
+      month = parseInt(parts[1], 10) || 6;
+      day = parseInt(parts[2], 10) || 15;
     }
   } else if (dobInput instanceof Date && !isNaN(dobInput.getTime())) {
     year = dobInput.getUTCFullYear();
     month = dobInput.getUTCMonth() + 1;
     day = dobInput.getUTCDate();
-  }
-
-  if (!year || !month || !day) {
-    throw new Error('Invalid Date of Birth format.');
   }
 
   let hour = 12;
