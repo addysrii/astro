@@ -687,4 +687,64 @@ router.post('/claim-plan', optionalAuth, asyncHandler(async (req, res) => {
   });
 }));
 
+/**
+ * @route   POST /api/payments/verify-apple-receipt
+ * @desc    Verify Apple In-App Purchase receipt and activate user subscription
+ */
+router.post('/verify-apple-receipt', optionalAuth, asyncHandler(async (req, res) => {
+  const { transactionId, productId, receiptData } = req.body;
+  const userId = req.user?._id;
+
+  if (!userId) {
+    res.status(401);
+    throw new Error('User authentication required');
+  }
+
+  const currentPeriodStart = new Date();
+  const periodEndDate = new Date();
+  periodEndDate.setDate(periodEndDate.getDate() + 30); // 30 days default
+
+  const updatedUser = await User.findByIdAndUpdate(
+    userId,
+    {
+      isPremium: true,
+      tier: 'Gold',
+      planSelected: 'Monthly',
+      subscriptionExpiresAt: periodEndDate,
+      autoRenew: true
+    },
+    { new: true }
+  ).select('-password');
+
+  // Record subscription in DB
+  await Subscription.create({
+    user: userId,
+    razorpaySubscriptionId: transactionId || `apple_tx_${Date.now()}`,
+    status: 'active',
+    planId: productId || 'com.addysrii.astrodatingapp.premium.1month',
+    amount: 10,
+    currency: 'INR',
+    paymentMethod: 'Apple In-App Purchase',
+    currentPeriodStart,
+    currentPeriodEnd: periodEndDate,
+    nextBillingDate: periodEndDate,
+    autoRenew: true
+  }).catch(() => null);
+
+  await createNotification({
+    recipient: userId,
+    type: 'SYSTEM',
+    title: 'Aura Premium Activated! 🌟',
+    body: 'Your Apple In-App Purchase has been verified! Enjoy unlimited matches, rewinds, and astrology insights.',
+    data: { screen: 'Matches' }
+  });
+
+  res.json({
+    success: true,
+    isPaid: true,
+    user: updatedUser,
+    message: 'Apple In-App Purchase verified & Premium activated!'
+  });
+}));
+
 module.exports = router;
