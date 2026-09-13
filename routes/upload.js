@@ -127,15 +127,21 @@ router.delete('/media', protect, asyncHandler(async (req, res) => {
     throw new Error('publicId is required');
   }
 
-  // Authorize: ensure publicId belongs to user or is in aura-app upload path
+  // Authorize: ensure publicId strictly belongs to caller's registered photos or stories
   const cleanPublicId = publicId.trim();
   const User = require('../models/User');
-  const user = await User.findById(req.user._id).select('photos');
-  const userOwnsPhoto = (user?.photos || []).some(p => p.includes(cleanPublicId));
+  const Story = require('../models/Story');
 
-  if (!userOwnsPhoto && !cleanPublicId.startsWith('aura-app/')) {
+  const [user, userStory] = await Promise.all([
+    User.findById(req.user._id).select('photos'),
+    Story.findOne({ user: req.user._id, mediaUrl: { $regex: cleanPublicId } })
+  ]);
+
+  const userOwnsPhoto = (user?.photos || []).some(p => p.includes(cleanPublicId)) || !!userStory;
+
+  if (!userOwnsPhoto) {
     res.status(403);
-    throw new Error('Unauthorized: You cannot delete media belonging to other accounts');
+    throw new Error('Unauthorized: You can only delete media belonging to your account');
   }
 
   const result = await deleteFromCloudinary(cleanPublicId, resourceType);

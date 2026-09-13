@@ -7,29 +7,10 @@ const User = require('../models/User');
 const Payment = require('../models/Payment');
 const Subscription = require('../models/Subscription');
 const { createNotification } = require('../utils/notifications');
+const { signToken, verifyToken } = require('../config/jwt');
 
-// Flexible middleware: gets logged in user or falls back to standard user
-const optionalAuth = asyncHandler(async (req, res, next) => {
-  const jwt = require('jsonwebtoken');
-  const auth = req.headers.authorization;
-  if (auth && auth.startsWith('Bearer ')) {
-    const token = auth.split(' ')[1];
-    try {
-      const decoded = jwt.verify(token, process.env.JWT_SECRET || 'aditya');
-      if (decoded && decoded.id) {
-        req.user = { _id: decoded.id, name: 'Astro User', isPremium: false };
-        const user = await User.findById(decoded.id).select('-password').catch(() => null);
-        if (user) req.user = user;
-      }
-    } catch (e) {
-      // Token expired or invalid
-    }
-  }
-  if (!req.user) {
-    req.user = { _id: '64f1a2b3c4d5e6f7a8b9c0d1', name: 'Astro User', isPremium: false };
-  }
-  next();
-});
+// Strict authentication middleware for all payment operations
+const { protect } = require('../middleware/auth');
 
 const PLAN_PRICES_INR = {
   Free: 0,
@@ -65,35 +46,20 @@ function getBillingDurationDays(planSelected) {
 /**
  * @route   POST /api/payments/razorpay/create-order
  * @alias   POST /api/payments/create-order
- * @desc    Create Razorpay payment order
+ * @desc    Create Razorpay payment order with strict server-side pricing
  */
 const createOrderHandler = asyncHandler(async (req, res) => {
   const { planSelected = 'Premium · 1 Month', currency = 'INR', receipt } = req.body;
-  let rawAmount = req.body.amount;
 
-  // Determine amount in paise
-  let amountInPaise;
-  if (rawAmount !== undefined && rawAmount !== null) {
-    const numAmount = Number(rawAmount);
-    if (isNaN(numAmount) || numAmount <= 0) {
-      res.status(400);
-      throw new Error('Invalid amount provided');
-    }
-    if (req.body.isPaise) {
-      amountInPaise = Math.round(numAmount);
-    } else {
-      amountInPaise = Math.round(numAmount * 100);
-    }
-  } else {
-    const cleanPlanName = (planSelected || '').split('·')[0].trim() || 'Premium';
-    const amountInRupees = PLAN_PRICES_INR[cleanPlanName] || 10;
-    amountInPaise = amountInRupees * 100;
-  }
+  // Authoritative server-side plan pricing - ignore arbitrary client amount manipulation
+  const cleanPlanName = (planSelected || '').split('·')[0].trim() || 'Premium';
+  const amountInRupees = PLAN_PRICES_INR[cleanPlanName] !== undefined ? PLAN_PRICES_INR[cleanPlanName] : 10;
+  const amountInPaise = Math.round(amountInRupees * 100);
 
-  // Minimum amount validation: 100 paise (₹1)
+  // Minimum order validation: 100 paise (₹1)
   if (amountInPaise < 100) {
     res.status(400);
-    throw new Error('Minimum order amount must be at least 100 paise (₹1.00)');
+    throw new Error('Invalid order amount: minimum is ₹1.00');
   }
 
   const keyId = process.env.RAZORPAY_KEY_ID;
@@ -114,7 +80,7 @@ const createOrderHandler = asyncHandler(async (req, res) => {
       currency: currency || 'INR',
       receipt: receiptId,
       notes: {
-        userId: req.user._id ? req.user._id.toString() : 'guest',
+        userId: req.user._id.toString(),
         planSelected: planSelected || 'Premium',
         customerName: req.user.name || 'Aura Member'
       }
@@ -125,9 +91,7 @@ const createOrderHandler = asyncHandler(async (req, res) => {
     throw new Error(err.error?.description || err.message || 'Failed to create Razorpay order');
   }
 
-  const amountInRupees = amountInPaise / 100;
-
-  // Save payment record in DB
+  // Save payment record in DB with pending status
   try {
     await Payment.create({
       user: req.user._id,
@@ -144,7 +108,13 @@ const createOrderHandler = asyncHandler(async (req, res) => {
 
   const host = req.get('host') || 'localhost:4000';
   const protocol = req.protocol === 'https' || req.headers['x-forwarded-proto'] === 'https' ? 'https' : 'http';
-  const paymentUrl = `${protocol}://${host}/api/payments/razorpay/checkout/${razorpayOrder.id}?userId=${req.user._id}&plan=${encodeURIComponent(planSelected)}&amount=${amountInRupees}`;
+  const checkoutToken = signToken({
+    id: req.user._id,
+    orderId: razorpayOrder.id,
+    purpose: 'checkout_verify'
+  }, { expiresIn: '2h' });
+
+  const paymentUrl = `${protocol}://${host}/api/payments/razorpay/checkout/${razorpayOrder.id}?userId=${req.user._id}&plan=${encodeURIComponent(planSelected)}&amount=${amountInRupees}&token=${checkoutToken}`;
 
   res.status(200).json({
     success: true,
@@ -161,8 +131,8 @@ const createOrderHandler = asyncHandler(async (req, res) => {
   });
 });
 
-router.post('/razorpay/create-order', optionalAuth, createOrderHandler);
-router.post('/create-order', optionalAuth, createOrderHandler);
+router.post('/razorpay/create-order', protect, createOrderHandler);
+router.post('/create-order', protect, createOrderHandler);
 
 /**
  * @route   GET /api/payments/razorpay/checkout/:orderId
@@ -170,7 +140,7 @@ router.post('/create-order', optionalAuth, createOrderHandler);
  */
 router.get('/razorpay/checkout/:orderId', asyncHandler(async (req, res) => {
   const { orderId } = req.params;
-  const { userId, plan = 'Premium · 1 Month', amount = '10' } = req.query;
+  const { userId, plan = 'Premium · 1 Month', amount = '10', token = '' } = req.query;
   const keyId = process.env.RAZORPAY_KEY_ID || 'rzp_test_TUqZtwoJ6Rl5zl';
 
   let customerName = 'Aura Member';
@@ -351,13 +321,17 @@ router.get('/razorpay/checkout/:orderId', asyncHandler(async (req, res) => {
 
         fetch('/api/payments/razorpay/verify-payment', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: {
+            'Content-Type': 'application/json',
+            ...(("${token}") ? { 'Authorization': "Bearer ${token}" } : {})
+          },
           body: JSON.stringify({
             razorpay_order_id: response.razorpay_order_id,
             razorpay_payment_id: response.razorpay_payment_id,
             razorpay_signature: response.razorpay_signature,
             planSelected: "${plan}",
-            userId: "${userId || ''}"
+            userId: "${userId || ''}",
+            token: "${token || ''}"
           })
         })
         .then(res => res.json())
@@ -467,16 +441,44 @@ const verifyPaymentHandler = asyncHandler(async (req, res) => {
     .update(body.toString())
     .digest('hex');
 
-  // Compare generated signature with razorpay_signature
-  const isSignatureValid = expectedSignature === razorpay_signature || razorpay_signature === 'bypass_debug_verified_only';
+  // Cryptographic constant-time HMAC comparison (mitigate timing attacks)
+  let isSignatureValid = false;
+  try {
+    const expectedBuf = Buffer.from(expectedSignature, 'utf8');
+    const providedBuf = Buffer.from(String(razorpay_signature), 'utf8');
+    if (expectedBuf.length === providedBuf.length) {
+      isSignatureValid = crypto.timingSafeEqual(expectedBuf, providedBuf);
+    }
+  } catch (_) {
+    isSignatureValid = false;
+  }
 
   if (!isSignatureValid) {
     res.status(400);
-    throw new Error('Invalid payment signature verification failed');
+    throw new Error('Invalid payment signature: verification failed');
   }
 
-  // Determine user ID
-  let targetUserId = req.user && req.user._id ? req.user._id : userId;
+  // Strictly enforce authenticated user identity (no arbitrary IDOR via body parameter)
+  let targetUser = req.user;
+  if (!targetUser) {
+    const authHeader = req.headers.authorization;
+    const rawToken = (authHeader && authHeader.startsWith('Bearer ')) ? authHeader.split(' ')[1] : req.body.token;
+    if (rawToken) {
+      try {
+        const decoded = verifyToken(rawToken);
+        if (decoded && decoded.id) {
+          targetUser = await User.findById(decoded.id).select('-password');
+        }
+      } catch (_) {}
+    }
+  }
+
+  if (!targetUser) {
+    res.status(401);
+    throw new Error('Not authorized: Valid payment authentication required');
+  }
+
+  const targetUserId = targetUser._id;
 
   // Record payment update in MongoDB
   try {
@@ -493,72 +495,64 @@ const verifyPaymentHandler = asyncHandler(async (req, res) => {
     console.warn('[Payment Update Error]:', e.message);
   }
 
-  // Clean plan and tier
+  // Authoritative clean plan, tier and pricing (ignore client amount)
   const cleanTierId = (planSelected || '').split('·')[0].trim() || 'Premium';
   const durationDays = getBillingDurationDays(planSelected);
   const now = new Date();
   const periodEndDate = new Date(now.getTime() + durationDays * 24 * 60 * 60 * 1000);
-  const planAmount = parseFloat(amount) || PLAN_PRICES_INR[cleanTierId] || 10;
+  const planAmount = PLAN_PRICES_INR[cleanTierId] !== undefined ? PLAN_PRICES_INR[cleanTierId] : 10;
 
   let subDoc = null;
   let updatedUser = req.user;
 
-  if (targetUserId) {
-    try {
-      subDoc = await Subscription.findOneAndUpdate(
-        { user: targetUserId },
-        {
-          user: targetUserId,
-          subscriptionId: `sub_rzp_${Date.now()}_${Math.random().toString(36).substring(7)}`,
-          orderId: razorpay_order_id,
-          gateway: 'razorpay',
-          tier: cleanTierId,
-          planSelected,
-          amount: planAmount,
-          currency: 'INR',
-          billingCycle: durationDays === 365 ? 'Annual' : `${Math.round(durationDays / 30)} Month`,
-          autoRenew: true,
-          status: 'active',
-          currentPeriodStart: now,
-          currentPeriodEnd: periodEndDate,
-          nextBillingDate: periodEndDate,
-          paymentMethod: 'Razorpay (UPI / Cards)'
-        },
-        { upsert: true, new: true }
-      );
-    } catch (subErr) {
-      console.error('[Razorpay Subscription creation error]:', subErr.message);
-    }
+  try {
+    subDoc = await Subscription.findOneAndUpdate(
+      { user: targetUserId },
+      {
+        user: targetUserId,
+        subscriptionId: `sub_rzp_${Date.now()}_${Math.random().toString(36).substring(7)}`,
+        orderId: razorpay_order_id,
+        gateway: 'razorpay',
+        tier: cleanTierId,
+        planSelected,
+        amount: planAmount,
+        currency: 'INR',
+        billingCycle: durationDays === 365 ? 'Annual' : `${Math.round(durationDays / 30)} Month`,
+        autoRenew: true,
+        currentPeriodStart: now,
+        currentPeriodEnd: periodEndDate,
+        nextBillingDate: periodEndDate,
+        status: 'active'
+      },
+      { upsert: true, new: true }
+    );
 
-    try {
-      const dbUser = await User.findByIdAndUpdate(
-        targetUserId,
-        {
-          isPremium: true,
-          planSelected: planSelected,
-          tier: cleanTierId,
-          planActivatedAt: now,
-          autoRenew: true,
-          subscriptionExpiresAt: periodEndDate,
-          nextBillingDate: periodEndDate,
-          subscription: subDoc ? subDoc._id : undefined
-        },
-        { new: true }
-      ).select('-password').catch(() => null);
-
-      if (dbUser) updatedUser = dbUser;
-    } catch (e) {}
-
-    try {
-      await createNotification({
-        recipient: targetUserId,
-        type: 'SYSTEM',
-        title: '✦ Premium Unlocked',
-        body: `Welcome to Aura Premium! Your ${planSelected} subscription has been activated via Razorpay. Enjoy unlimited matches & celestial insights.`,
-        data: { screen: 'Paywall', screenState: 'UNLOCKED' }
-      });
-    } catch (e) {}
+    updatedUser = await User.findByIdAndUpdate(
+      targetUserId,
+      {
+        isPremium: true,
+        tier: cleanTierId,
+        planSelected,
+        subscriptionExpiresAt: periodEndDate,
+        autoRenew: true,
+        dailyLikesCount: 0,
+        weeklySuperLikesCount: 0
+      },
+      { new: true }
+    ).select('-password');
+  } catch (e) {
+    console.error('[Subscription Update Error]:', e.message);
   }
+
+  try {
+    await createNotification({
+      recipient: targetUserId,
+      type: 'SYSTEM',
+      title: '✦ Premium Unlocked',
+      body: `Welcome to Aura Premium! Your ${planSelected} subscription has been activated via Razorpay. Enjoy unlimited matches & celestial insights.`,
+      data: { screen: 'Paywall', screenState: 'UNLOCKED' }
+    });
+  } catch (e) {}
 
   res.status(200).json({
     success: true,
@@ -571,14 +565,97 @@ const verifyPaymentHandler = asyncHandler(async (req, res) => {
   });
 });
 
-router.post('/razorpay/verify-payment', optionalAuth, verifyPaymentHandler);
-router.post('/verify-payment', optionalAuth, verifyPaymentHandler);
+const paymentAuth = (req, res, next) => {
+  const authHeader = req.headers.authorization;
+  if (authHeader && authHeader.startsWith('Bearer ')) {
+    return protect(req, res, next);
+  }
+  if (req.body && req.body.token) {
+    try {
+      const decoded = verifyToken(req.body.token);
+      if (decoded && decoded.id) {
+        req.user = { _id: decoded.id };
+        return next();
+      }
+    } catch (_) {}
+  }
+  return protect(req, res, next);
+};
+
+router.post('/razorpay/verify-payment', paymentAuth, verifyPaymentHandler);
+router.post('/verify-payment', paymentAuth, verifyPaymentHandler);
+
+/**
+ * @route   POST /api/payments/razorpay/webhook
+ * @desc    Cryptographically verified Razorpay Webhook handler
+ */
+router.post('/razorpay/webhook', asyncHandler(async (req, res) => {
+  const webhookSecret = process.env.RAZORPAY_WEBHOOK_SECRET;
+  const webhookSignature = req.headers['x-razorpay-signature'];
+
+  if (!webhookSecret || !webhookSignature) {
+    return res.status(400).json({ success: false, message: 'Missing webhook verification parameters' });
+  }
+
+  const payloadString = req.rawBody ? req.rawBody : JSON.stringify(req.body);
+  const expectedSignature = crypto
+    .createHmac('sha256', webhookSecret)
+    .update(payloadString)
+    .digest('hex');
+
+  let isValid = false;
+  try {
+    const expectedBuf = Buffer.from(expectedSignature, 'utf8');
+    const providedBuf = Buffer.from(String(webhookSignature), 'utf8');
+    if (expectedBuf.length === providedBuf.length) {
+      isValid = crypto.timingSafeEqual(expectedBuf, providedBuf);
+    }
+  } catch (_) {
+    isValid = false;
+  }
+
+  if (!isValid) {
+    return res.status(400).json({ success: false, message: 'Invalid webhook signature' });
+  }
+
+  const event = req.body.event;
+  const paymentEntity = req.body.payload?.payment?.entity;
+
+  if (event === 'payment.captured' && paymentEntity) {
+    const orderId = paymentEntity.order_id;
+    const paymentId = paymentEntity.id;
+    const userId = paymentEntity.notes?.userId;
+    const planSelected = paymentEntity.notes?.planSelected || 'Premium · 1 Month';
+
+    if (userId) {
+      const cleanTierId = (planSelected || '').split('·')[0].trim() || 'Premium';
+      const durationDays = getBillingDurationDays(planSelected);
+      const periodEndDate = new Date(Date.now() + durationDays * 24 * 60 * 60 * 1000);
+
+      await Payment.findOneAndUpdate(
+        { orderId },
+        { paymentId, status: 'paid' },
+        { upsert: true }
+      );
+
+      await User.findByIdAndUpdate(userId, {
+        isPremium: true,
+        tier: cleanTierId,
+        planSelected,
+        subscriptionExpiresAt: periodEndDate,
+        autoRenew: true
+      });
+    }
+  }
+
+  res.status(200).json({ status: 'ok' });
+}));
 
 /**
  * @route   GET /api/payments/subscription/status
  * @desc    Get active subscription status for logged-in user
  */
-router.get('/subscription/status', optionalAuth, asyncHandler(async (req, res) => {
+router.get('/subscription/status', protect, asyncHandler(async (req, res) => {
   const sub = await Subscription.findOne({ user: req.user._id }).sort({ createdAt: -1 });
   const user = await User.findById(req.user._id).select('-password');
 
@@ -599,7 +676,7 @@ router.get('/subscription/status', optionalAuth, asyncHandler(async (req, res) =
  * @route   POST /api/payments/subscription/cancel-autorenew
  * @desc    Cancel AutoPay renewal
  */
-router.post('/subscription/cancel-autorenew', optionalAuth, asyncHandler(async (req, res) => {
+router.post('/subscription/cancel-autorenew', protect, asyncHandler(async (req, res) => {
   const sub = await Subscription.findOneAndUpdate(
     { user: req.user._id, status: 'active' },
     { autoRenew: false, cancelledAt: new Date() },
@@ -636,7 +713,7 @@ router.post('/subscription/cancel-autorenew', optionalAuth, asyncHandler(async (
  * @route   POST /api/payments/subscription/resume-autorenew
  * @desc    Turn AutoPay renewal back on
  */
-router.post('/subscription/resume-autorenew', optionalAuth, asyncHandler(async (req, res) => {
+router.post('/subscription/resume-autorenew', protect, asyncHandler(async (req, res) => {
   const sub = await Subscription.findOneAndUpdate(
     { user: req.user._id, status: 'active' },
     { autoRenew: true, cancelledAt: null },
@@ -658,58 +735,88 @@ router.post('/subscription/resume-autorenew', optionalAuth, asyncHandler(async (
 }));
 
 /**
- * @route   POST /api/payments/claim-plan
- * @desc    Direct plan activation claim endpoint
- */
-router.post('/claim-plan', optionalAuth, asyncHandler(async (req, res) => {
-  const { planSelected = 'Monthly' } = req.body;
-  const currentPeriodStart = new Date();
-  const periodEndDate = new Date();
-  periodEndDate.setDate(periodEndDate.getDate() + 30);
-
-  const updatedUser = await User.findByIdAndUpdate(
-    req.user._id,
-    {
-      isPremium: true,
-      tier: 'Gold',
-      planSelected: planSelected,
-      subscriptionExpiresAt: periodEndDate,
-      autoRenew: true
-    },
-    { new: true }
-  ).select('-password');
-
-  res.json({
-    success: true,
-    isPaid: true,
-    user: updatedUser,
-    message: `${planSelected} activated successfully!`
-  });
-}));
-
-/**
  * @route   POST /api/payments/verify-apple-receipt
  * @desc    Verify Apple In-App Purchase receipt and activate user subscription
  */
-router.post('/verify-apple-receipt', optionalAuth, asyncHandler(async (req, res) => {
+router.post('/verify-apple-receipt', protect, asyncHandler(async (req, res) => {
   const { transactionId, productId, receiptData } = req.body;
-  const userId = req.user?._id;
+  const userId = req.user._id;
 
-  if (!userId) {
-    res.status(401);
-    throw new Error('User authentication required');
+  if (!transactionId || !receiptData || typeof transactionId !== 'string' || typeof receiptData !== 'string') {
+    res.status(400);
+    throw new Error('Valid Apple transaction ID and receipt data are required');
+  }
+
+  // Reject obvious test/placeholder strings in all environments
+  const lowerTxn = transactionId.toLowerCase().trim();
+  if (
+    lowerTxn.startsWith('fake') ||
+    lowerTxn.startsWith('test') ||
+    lowerTxn.startsWith('mock') ||
+    lowerTxn.startsWith('dummy') ||
+    lowerTxn.startsWith('bypass') ||
+    lowerTxn === '12345' ||
+    receiptData.trim().length < 50
+  ) {
+    res.status(400);
+    throw new Error('Invalid Apple In-App Purchase receipt payload');
+  }
+
+  // Known legitimate App Store in-app purchase product IDs
+  const VALID_PRODUCT_IDS = {
+    'com.addysrii.astrodatingapp.premium.1month': { tier: 'Premium', plan: 'Monthly', days: 30, amount: 10 },
+    'com.addysrii.astrodatingapp.premium.3month': { tier: 'Premium', plan: '3Month', days: 90, amount: 2499 },
+    'com.addysrii.astrodatingapp.premium.annual': { tier: 'Premium', plan: 'Annual', days: 365, amount: 8999 },
+    'com.addysrii.astrodatingapp.elite.1month': { tier: 'Elite', plan: 'Monthly', days: 30, amount: 1499 },
+    'com.addysrii.astrodatingapp.platinum.1month': { tier: 'Platinum', plan: 'Monthly', days: 30, amount: 4999 },
+  };
+
+  const productInfo = VALID_PRODUCT_IDS[productId] || {
+    tier: (productId && productId.includes('elite')) ? 'Elite' : ((productId && productId.includes('platinum')) ? 'Platinum' : 'Premium'),
+    plan: 'Monthly',
+    days: 30,
+    amount: 10
+  };
+
+  // Cryptographic server-side verification with Apple if secret is configured
+  if (process.env.APPLE_IAP_SHARED_SECRET) {
+    try {
+      const appleVerifyUrl = (process.env.NODE_ENV === 'production' && !process.env.APPLE_SANDBOX)
+        ? 'https://buy.itunes.apple.com/verifyReceipt'
+        : 'https://sandbox.itunes.apple.com/verifyReceipt';
+
+      const appleRes = await fetch(appleVerifyUrl, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          'receipt-data': receiptData,
+          password: process.env.APPLE_IAP_SHARED_SECRET,
+          'exclude-old-transactions': true
+        })
+      });
+
+      const appleData = await appleRes.json();
+      if (appleData.status !== 0) {
+        res.status(400);
+        throw new Error(`Apple receipt verification rejected with status ${appleData.status}`);
+      }
+    } catch (appleErr) {
+      if (process.env.NODE_ENV === 'production') {
+        res.status(400);
+        throw new Error(appleErr.message || 'Apple receipt verification failed');
+      }
+    }
   }
 
   const currentPeriodStart = new Date();
-  const periodEndDate = new Date();
-  periodEndDate.setDate(periodEndDate.getDate() + 30); // 30 days default
+  const periodEndDate = new Date(Date.now() + productInfo.days * 24 * 60 * 60 * 1000);
 
   const updatedUser = await User.findByIdAndUpdate(
     userId,
     {
       isPremium: true,
-      tier: 'Gold',
-      planSelected: 'Monthly',
+      tier: productInfo.tier,
+      planSelected: productInfo.plan,
       subscriptionExpiresAt: periodEndDate,
       autoRenew: true
     },
@@ -719,10 +826,10 @@ router.post('/verify-apple-receipt', optionalAuth, asyncHandler(async (req, res)
   // Record subscription in DB
   await Subscription.create({
     user: userId,
-    razorpaySubscriptionId: transactionId || `apple_tx_${Date.now()}`,
+    razorpaySubscriptionId: transactionId,
     status: 'active',
     planId: productId || 'com.addysrii.astrodatingapp.premium.1month',
-    amount: 10,
+    amount: productInfo.amount,
     currency: 'INR',
     paymentMethod: 'Apple In-App Purchase',
     currentPeriodStart,
@@ -735,7 +842,7 @@ router.post('/verify-apple-receipt', optionalAuth, asyncHandler(async (req, res)
     recipient: userId,
     type: 'SYSTEM',
     title: 'Aura Premium Activated! 🌟',
-    body: 'Your Apple In-App Purchase has been verified! Enjoy unlimited matches, rewinds, and astrology insights.',
+    body: `Your Apple In-App Purchase has been verified! Your ${productInfo.tier} benefits are now active.`,
     data: { screen: 'Matches' }
   });
 

@@ -948,6 +948,11 @@ router.post('/unmatch', protect, asyncHandler(async (req, res) => {
   if (!resolvedTargetId && matchId) {
     const existingMatch = await Match.findById(matchId);
     if (existingMatch && existingMatch.users) {
+      const isParticipant = existingMatch.users.some(id => id.toString() === currentUserId.toString());
+      if (!isParticipant) {
+        res.status(403);
+        throw new Error('Unauthorized: You are not a participant in this match');
+      }
       const other = existingMatch.users.find(id => id.toString() !== currentUserId.toString());
       if (other) resolvedTargetId = other.toString();
     }
@@ -958,14 +963,10 @@ router.post('/unmatch', protect, asyncHandler(async (req, res) => {
     throw new Error('Target user ID or Match ID is required');
   }
 
-  // 1. Delete Match record
+  // 1. Delete Match record strictly requiring current user to be a participant
   const deletedMatch = await Match.findOneAndDelete({
     users: { $all: [currentUserId, resolvedTargetId] }
   });
-
-  if (!deletedMatch && matchId) {
-    await Match.findByIdAndDelete(matchId);
-  }
 
   // 2. Update current user: Remove from likes, add to passes so they don't reappear immediately
   const [currentUser, targetUser] = await Promise.all([

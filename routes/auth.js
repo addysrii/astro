@@ -154,12 +154,8 @@ const sendResetPasswordEmail = async (toEmail, otp) => {
       });
     }
 
-    const info = await activeTransporter.sendMail(mailOptions);
+    await activeTransporter.sendMail(mailOptions);
     console.log(`[Email Service] Password reset email dispatched to ${toEmail}`);
-    const previewUrl = nodemailer.getTestMessageUrl(info);
-    if (previewUrl) {
-      console.log(`[Email Service Password Reset Preview URL]: ${previewUrl}`);
-    }
   } catch (e) {
     console.error(`[Email Service Error] Failed to send reset email to ${toEmail}:`, e.message);
   }
@@ -194,7 +190,7 @@ router.post('/send-email-otp', otpSendLimiter, asyncHandler(async (req, res) => 
   }
 
   const cleanEmail = email.trim().toLowerCase();
-  let user = await User.findOne({ email: cleanEmail });
+  let user = await User.findOne({ email: cleanEmail }).select('+password');
 
   if (isSignUp) {
     if (user && (user.emailVerified || user.password)) {
@@ -217,6 +213,9 @@ router.post('/send-email-otp', otpSendLimiter, asyncHandler(async (req, res) => 
         res.status(401);
         throw new Error('Incorrect password. Please try again.');
       }
+    } else {
+      res.status(400);
+      throw new Error('This account was created via social login or phone. Please sign in using your original method.');
     }
   }
 
@@ -224,10 +223,9 @@ router.post('/send-email-otp', otpSendLimiter, asyncHandler(async (req, res) => 
   const otp = Math.floor(100000 + Math.random() * 900000).toString();
   const otpExpires = new Date(Date.now() + 10 * 60 * 1000); // 10 minutes
 
-  const salt = await bcrypt.genSalt(10);
-  const hashedPassword = await bcrypt.hash(password, salt);
-
   if (!user) {
+    const salt = await bcrypt.genSalt(10);
+    const hashedPassword = await bcrypt.hash(password, salt);
     user = await User.create({
       email: cleanEmail,
       name: cleanEmail.split('@')[0],
@@ -237,9 +235,9 @@ router.post('/send-email-otp', otpSendLimiter, asyncHandler(async (req, res) => 
       emailVerified: false,
     });
   } else {
-    user.password = hashedPassword;
     user.emailOtp = otp;
     user.emailOtpExpires = otpExpires;
+    user.emailOtpFailedAttempts = 0;
     await user.save();
   }
 
@@ -262,7 +260,7 @@ router.post('/verify-email-otp', otpVerifyLimiter, asyncHandler(async (req, res)
   }
 
   const cleanEmail = email.trim().toLowerCase();
-  const user = await User.findOne({ email: cleanEmail });
+  const user = await User.findOne({ email: cleanEmail }).select('+emailOtp +emailOtpExpires +emailOtpFailedAttempts');
 
   if (!user) {
     res.status(400);
@@ -276,22 +274,30 @@ router.post('/verify-email-otp', otpVerifyLimiter, asyncHandler(async (req, res)
 
   const isOtpValid = user.emailOtp && user.emailOtp === String(otp).trim() && user.emailOtpExpires && user.emailOtpExpires > new Date();
   if (!isOtpValid) {
+    user.emailOtpFailedAttempts = (user.emailOtpFailedAttempts || 0) + 1;
+    if (user.emailOtpFailedAttempts >= 5) {
+      user.emailOtp = undefined;
+      user.emailOtpExpires = undefined;
+      user.emailOtpFailedAttempts = 0;
+      await user.save();
+      res.status(429);
+      throw new Error('Too many failed attempts. For your security, this verification code has been invalidated. Please request a new one.');
+    }
+    await user.save();
     res.status(400);
-    throw new Error('Invalid or expired verification code');
+    throw new Error(`Invalid or expired verification code. Attempts remaining: ${5 - user.emailOtpFailedAttempts}`);
   }
 
-  // Mark verified and clear OTP
+  // Mark verified and clear OTP & attempt counters
   user.emailVerified = true;
   user.emailOtp = undefined;
   user.emailOtpExpires = undefined;
+  user.emailOtpFailedAttempts = 0;
   await user.save();
 
   const token = signToken({ id: user._id });
   const userResponse = user.toObject();
   userResponse.id = user._id.toString();
-  delete userResponse.password;
-  delete userResponse.emailOtp;
-  delete userResponse.emailOtpExpires;
 
   res.json({ token, user: userResponse });
 }));
@@ -315,7 +321,6 @@ router.post('/register', loginLimiter, asyncHandler(async (req, res) => {
   const token = signToken({ id: user._id });
   const userResponse = user.toObject();
   userResponse.id = user._id.toString();
-  delete userResponse.password;
   res.json({ token, user: userResponse });
 }));
 
@@ -323,7 +328,7 @@ router.post('/register', loginLimiter, asyncHandler(async (req, res) => {
 router.post('/login', loginLimiter, asyncHandler(async (req, res) => {
   const { email, password } = req.body;
   const cleanEmail = email ? email.trim().toLowerCase() : '';
-  const user = await User.findOne({ email: cleanEmail });
+  const user = await User.findOne({ email: cleanEmail }).select('+password');
   if (!user || !user.password) {
     res.status(401);
     throw new Error('Invalid email or password');
@@ -342,13 +347,17 @@ router.post('/login', loginLimiter, asyncHandler(async (req, res) => {
   const token = signToken({ id: user._id });
   const userResponse = user.toObject();
   userResponse.id = user._id.toString();
-  delete userResponse.password;
   res.json({ token, user: userResponse });
 }));
 
 // ── POST /api/auth/google: Verified Google OAuth ─────────────────────────────
 router.post('/google', asyncHandler(async (req, res) => {
   const { email, name, photo, idToken, googleId } = req.body;
+
+  if (!idToken || typeof idToken !== 'string') {
+    res.status(401);
+    throw new Error('Google authentication requires a valid server-verified idToken.');
+  }
 
   if (!email || !email.trim() || !email.includes('@')) {
     res.status(400);
@@ -357,20 +366,41 @@ router.post('/google', asyncHandler(async (req, res) => {
 
   const userEmail = email.trim().toLowerCase();
 
-  // If idToken is provided, verify with Google's tokeninfo API
-  if (idToken) {
-    try {
-      const gRes = await fetch(`https://oauth2.googleapis.com/tokeninfo?id_token=${encodeURIComponent(idToken)}`);
-      if (gRes.ok) {
-        const gData = await gRes.json();
-        if (gData.email && gData.email.toLowerCase() !== userEmail) {
-          res.status(401);
-          throw new Error('Google token email mismatch');
-        }
-      }
-    } catch (gErr) {
-      console.warn('[Google Auth Token Check]', gErr.message);
+  // Authoritative Google token verification via Google tokeninfo endpoint
+  let gData;
+  try {
+    const gRes = await fetch(`https://oauth2.googleapis.com/tokeninfo?id_token=${encodeURIComponent(idToken)}`);
+    if (!gRes.ok) {
+      res.status(401);
+      throw new Error('Invalid or expired Google identity token');
     }
+    gData = await gRes.json();
+    if (!gData.email || gData.email.toLowerCase() !== userEmail) {
+      res.status(401);
+      throw new Error('Google token identity mismatch: token email does not match requested email');
+    }
+    const isEmailVerified = gData.email_verified === 'true' || gData.email_verified === true;
+    if (!isEmailVerified) {
+      res.status(401);
+      throw new Error('Google account email has not been verified by Google');
+    }
+
+    const allowedGoogleClientIds = [
+      process.env.EXPO_PUBLIC_GOOGLE_WEB_CLIENT_ID,
+      process.env.EXPO_PUBLIC_GOOGLE_ANDROID_CLIENT_ID,
+      process.env.EXPO_PUBLIC_GOOGLE_IOS_CLIENT_ID,
+      '833287725648-vlnlb00n8h9slljf6l4i9m83i98g749e.apps.googleusercontent.com',
+      '833287725648-mom7ok7dqk5dppba6cqrg198m1fblnmp.apps.googleusercontent.com',
+      '833287725648-i3lq17g6ho4t13fppctt95h7q90q3bdp.apps.googleusercontent.com',
+    ].filter(Boolean);
+
+    if (allowedGoogleClientIds.length > 0 && !allowedGoogleClientIds.includes(gData.aud)) {
+      res.status(401);
+      throw new Error('Google token audience mismatch');
+    }
+  } catch (gErr) {
+    res.status(401);
+    throw new Error(gErr.message || 'Google token verification failed');
   }
 
   let user = await User.findOne({ email: userEmail });
@@ -378,13 +408,14 @@ router.post('/google', asyncHandler(async (req, res) => {
     user = await User.create({
       name: name ? name.trim() : 'Google User',
       email: userEmail,
-      googleId: googleId || undefined,
+      googleId: googleId || gData.sub || undefined,
       emailVerified: true,
       photos: photo ? [photo] : [],
     });
   } else {
-    if (googleId && !user.googleId) {
-      user.googleId = googleId;
+    const subToSave = googleId || gData.sub;
+    if (subToSave && !user.googleId) {
+      user.googleId = subToSave;
       await user.save();
     }
   }
@@ -397,26 +428,36 @@ router.post('/google', asyncHandler(async (req, res) => {
   const token = signToken({ id: user._id });
   const userResponse = user.toObject();
   userResponse.id = user._id.toString();
-  delete userResponse.password;
   res.json({ token, user: userResponse });
 }));
 
 // ── POST /api/auth/apple: Verified Apple Sign In ─────────────────────────────
 router.post('/apple', asyncHandler(async (req, res) => {
-  const { email, name, appleId } = req.body;
-  if (!appleId && !email) {
-    res.status(400);
-    throw new Error('Apple user ID or email required');
+  const { email, name, appleId, identityToken } = req.body;
+  const { verifyAppleToken } = require('../utils/appleAuth');
+
+  if (!identityToken || typeof identityToken !== 'string') {
+    res.status(401);
+    throw new Error('Apple authentication requires a valid identityToken from Apple Sign-In');
   }
 
-  const userEmail = email ? email.trim().toLowerCase() : `apple_${appleId}@aura.app`;
+  let applePayload;
+  try {
+    applePayload = await verifyAppleToken(identityToken);
+  } catch (appleErr) {
+    res.status(401);
+    throw new Error(`Apple token verification failed: ${appleErr.message}`);
+  }
 
-  let user = await User.findOne({ $or: [{ appleId }, { email: userEmail }] });
+  const verifiedSub = applePayload.sub || appleId;
+  const verifiedEmail = applePayload.email ? applePayload.email.toLowerCase() : (email ? email.trim().toLowerCase() : `apple_${verifiedSub}@aura.app`);
+
+  let user = await User.findOne({ $or: [{ appleId: verifiedSub }, { email: verifiedEmail }] });
   if (!user) {
     user = await User.create({
       name: name ? name.trim() : 'Apple User',
-      email: userEmail,
-      appleId: appleId || undefined,
+      email: verifiedEmail,
+      appleId: verifiedSub,
       emailVerified: true,
       photos: [],
     });
@@ -430,7 +471,6 @@ router.post('/apple', asyncHandler(async (req, res) => {
   const token = signToken({ id: user._id });
   const userResponse = user.toObject();
   userResponse.id = user._id.toString();
-  delete userResponse.password;
   res.json({ token, user: userResponse });
 }));
 
@@ -550,7 +590,7 @@ router.post('/verify-otp', otpVerifyLimiter, asyncHandler(async (req, res) => {
   let user = authUser;
 
   if (!user) {
-    user = await User.findOne({ phone: cleanPhone }).catch(() => null);
+    user = await User.findOne({ phone: cleanPhone }).select('+otp +otpExpires +otpFailedAttempts').catch(() => null);
   }
 
   if (!user) {
@@ -560,13 +600,24 @@ router.post('/verify-otp', otpVerifyLimiter, asyncHandler(async (req, res) => {
 
   const isOtpValid = user.otp && user.otp === cleanOtp && user.otpExpires && user.otpExpires > new Date();
   if (!isOtpValid) {
+    user.otpFailedAttempts = (user.otpFailedAttempts || 0) + 1;
+    if (user.otpFailedAttempts >= 5) {
+      user.otp = undefined;
+      user.otpExpires = undefined;
+      user.otpFailedAttempts = 0;
+      await user.save();
+      res.status(429);
+      throw new Error('Too many failed OTP attempts. For your security, this verification code has been invalidated. Please request a new one.');
+    }
+    await user.save();
     res.status(400);
-    throw new Error('Invalid or expired OTP');
+    throw new Error(`Invalid or expired OTP. Attempts remaining: ${5 - user.otpFailedAttempts}`);
   }
 
-  // Clear OTP immediately upon verification
+  // Clear OTP immediately upon verification and reset failed attempts
   user.otp = undefined;
   user.otpExpires = undefined;
+  user.otpFailedAttempts = 0;
 
   // Bind phone cleanly without duplicate collisions
   if (cleanPhone) {
@@ -577,6 +628,7 @@ router.post('/verify-otp', otpVerifyLimiter, asyncHandler(async (req, res) => {
       }
       existingPhoneOwner.otp = undefined;
       existingPhoneOwner.otpExpires = undefined;
+      existingPhoneOwner.otpFailedAttempts = 0;
       await existingPhoneOwner.save();
       await User.deleteOne({ _id: user._id }).catch(() => { });
       user = existingPhoneOwner;
@@ -598,6 +650,7 @@ router.post('/verify-otp', otpVerifyLimiter, asyncHandler(async (req, res) => {
   delete userResponse.password;
   delete userResponse.otp;
   delete userResponse.otpExpires;
+  delete userResponse.otpFailedAttempts;
 
   res.json({
     token,
@@ -632,6 +685,7 @@ router.post('/forgot-password', otpSendLimiter, asyncHandler(async (req, res) =>
 
   user.resetPasswordOtp = resetOtp;
   user.resetPasswordOtpExpires = resetOtpExpires;
+  user.resetPasswordOtpFailedAttempts = 0;
   await user.save();
 
   // Send email asynchronously
@@ -658,7 +712,7 @@ router.post('/reset-password', otpVerifyLimiter, asyncHandler(async (req, res) =
   }
 
   const cleanEmail = email.trim().toLowerCase();
-  const user = await User.findOne({ email: cleanEmail });
+  const user = await User.findOne({ email: cleanEmail }).select('+resetPasswordOtp +resetPasswordOtpExpires +resetPasswordOtpFailedAttempts');
 
   if (!user) {
     res.status(400);
@@ -676,14 +730,25 @@ router.post('/reset-password', otpVerifyLimiter, asyncHandler(async (req, res) =
     user.resetPasswordOtpExpires > new Date();
 
   if (!isOtpValid) {
+    user.resetPasswordOtpFailedAttempts = (user.resetPasswordOtpFailedAttempts || 0) + 1;
+    if (user.resetPasswordOtpFailedAttempts >= 5) {
+      user.resetPasswordOtp = undefined;
+      user.resetPasswordOtpExpires = undefined;
+      user.resetPasswordOtpFailedAttempts = 0;
+      await user.save();
+      res.status(429);
+      throw new Error('Too many failed password reset attempts. This reset code has been invalidated. Please request a new one.');
+    }
+    await user.save();
     res.status(400);
-    throw new Error('Invalid or expired password reset code');
+    throw new Error(`Invalid or expired password reset code. Attempts remaining: ${5 - user.resetPasswordOtpFailedAttempts}`);
   }
 
   const salt = await bcrypt.genSalt(10);
   user.password = await bcrypt.hash(newPassword, salt);
   user.resetPasswordOtp = undefined;
   user.resetPasswordOtpExpires = undefined;
+  user.resetPasswordOtpFailedAttempts = 0;
   user.emailVerified = true;
   await user.save();
 
@@ -695,6 +760,7 @@ router.post('/reset-password', otpVerifyLimiter, asyncHandler(async (req, res) =
   delete userResponse.emailOtpExpires;
   delete userResponse.resetPasswordOtp;
   delete userResponse.resetPasswordOtpExpires;
+  delete userResponse.resetPasswordOtpFailedAttempts;
 
   res.json({
     success: true,

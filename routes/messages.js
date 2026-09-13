@@ -309,6 +309,12 @@ router.delete('/:id', protect, asyncHandler(async (req, res) => {
     throw new Error('deleteType must be forMe or forEveryone');
   }
 
+  const mongoose = require('mongoose');
+  if (!mongoose.Types.ObjectId.isValid(req.params.id)) {
+    res.status(404);
+    throw new Error('Message not found');
+  }
+
   const message = await Message.findById(req.params.id);
   if (!message) {
     res.status(404);
@@ -316,6 +322,13 @@ router.delete('/:id', protect, asyncHandler(async (req, res) => {
   }
 
   const currentUserId = req.user._id.toString();
+  const isParticipant = (message.from && message.from.toString() === currentUserId) ||
+                        (message.to && message.to.toString() === currentUserId);
+
+  if (!isParticipant) {
+    res.status(403);
+    throw new Error('Unauthorized: You are not a participant in this conversation');
+  }
 
   if (deleteType === 'forMe') {
     // Soft delete — add current user to deletedFor if not already there

@@ -179,13 +179,29 @@ router.post('/:id/reply', protect, asyncHandler(async (req, res) => {
     throw new Error('Reply text is required');
   }
 
-  const story = await Story.findById(req.params.id).populate('user', 'name');
-  if (!story) {
+  const story = await Story.findById(req.params.id).populate('user', 'name blockedUsers');
+  if (!story || !story.user) {
     res.status(404);
     throw new Error('Story not found or expired');
   }
 
   const recipientId = story.user._id;
+
+  if (recipientId.toString() === req.user._id.toString()) {
+    res.status(400);
+    throw new Error('You cannot reply to your own story');
+  }
+
+  // Block check
+  const currentUser = await User.findById(req.user._id).select('blockedUsers');
+  const isBlocked = (story.user.blockedUsers || []).some(id => id.toString() === req.user._id.toString()) ||
+                    (currentUser?.blockedUsers || []).some(id => id.toString() === recipientId.toString());
+
+  if (isBlocked) {
+    res.status(403);
+    throw new Error('Cannot interact with this story');
+  }
+
   const replyMessageText = `Replied to story: ${text.trim()}`;
 
   const message = await Message.create({

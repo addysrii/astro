@@ -73,7 +73,7 @@ router.put('/me', protect, asyncHandler(async (req, res) => {
     'birthCity', 'showGenderOnProfile', 'sexualOrientation', 'showOrientationOnProfile',
     'height', 'languages', 'workout', 'kids', 'astroFactor', 'notifMatches',
     'notifMessages', 'notifNudges', 'notifMarketing', 'readReceiptsEnabled',
-    'photos', 'latitude', 'longitude', 'pushToken', 'onboardingCompleted', 'phone',
+    'photos', 'latitude', 'longitude', 'pushToken', 'onboardingCompleted',
     'isPaused'
   ];
 
@@ -81,14 +81,6 @@ router.put('/me', protect, asyncHandler(async (req, res) => {
   for (const field of allowedFields) {
     if (req.body[field] !== undefined) {
       updates[field] = req.body[field];
-    }
-  }
-
-  if (updates.phone) {
-    const existingWithPhone = await User.findOne({ phone: updates.phone, _id: { $ne: req.user._id } });
-    if (existingWithPhone) {
-      res.status(400);
-      throw new Error('Mobile number already in use');
     }
   }
 
@@ -232,7 +224,7 @@ router.post('/verify-email-otp', protect, asyncHandler(async (req, res) => {
   const cleanEmail = email.trim().toLowerCase();
   const cleanOtp = String(otp).trim();
 
-  const currentUser = await User.findById(req.user._id);
+  const currentUser = await User.findById(req.user._id).select('+emailOtp +emailOtpExpires');
 
   const isOtpValid = currentUser.emailOtp && currentUser.emailOtp === cleanOtp && currentUser.emailOtpExpires && currentUser.emailOtpExpires > new Date();
   if (!isOtpValid) {
@@ -256,6 +248,25 @@ router.post('/verify-email-otp', protect, asyncHandler(async (req, res) => {
 // DELETE /api/users/me - Permanently Delete Account & Associated Data from MongoDB
 router.delete('/me', protect, asyncHandler(async (req, res) => {
   const userId = req.user._id;
+  const { reason, feedback } = req.body || {};
+
+  // Store deletion reason and user feedback in MongoDB
+  try {
+    const DeletionReason = require('../models/DeletionReason');
+    await DeletionReason.create({
+      userId: userId.toString(),
+      userName: req.user.name || '',
+      userEmail: req.user.email || '',
+      userPhone: req.user.phone || '',
+      userTier: req.user.tier || req.user.subscriptionTier || 'free',
+      reason: (reason && typeof reason === 'string' && reason.trim()) ? reason.trim() : 'Not specified',
+      feedback: (feedback && typeof feedback === 'string') ? feedback.trim() : '',
+      createdAt: new Date(),
+    });
+    console.log(`[Account Deletion] Stored feedback for user ${userId}: reason="${reason || 'Not specified'}"`);
+  } catch (logErr) {
+    console.error('[Account Deletion] Failed to store deletion reason:', logErr.message);
+  }
 
   // 1. Delete all matches involving this user
   const Match = require('../models/Match');
@@ -977,15 +988,54 @@ router.post('/verify-face', protect, asyncHandler(async (req, res) => {
   });
 }));
 
-// GET /api/users/:id - Fetch public profile of a user
+// GET /api/users/:id - Fetch public profile of a user with strict field sanitization
 router.get('/:id', protect, asyncHandler(async (req, res) => {
-  const targetUser = await User.findById(req.params.id)
-    .select('-password -emailOtp -emailOtpExpires -fcmToken')
-    .lean();
+  const targetId = req.params.id;
+  const mongoose = require('mongoose');
+  if (!mongoose.Types.ObjectId.isValid(targetId)) {
+    res.status(404);
+    throw new Error('User not found');
+  }
+  const currentUserId = req.user._id;
+
+  // Mutual block check: requester must not be blocked by target, and target must not be blocked by requester
+  const [targetUser, currentUser] = await Promise.all([
+    User.findById(targetId).select(
+      'name dob gender interestedIn location bio photos photo prompts zodiacSign moonSign ' +
+      'education profession religion smoke drink workout kids showGenderOnProfile sexualOrientation ' +
+      'showOrientationOnProfile height languages isVerified tier score mulank bhagyank blockedUsers'
+    ).lean(),
+    User.findById(currentUserId).select('blockedUsers').lean()
+  ]);
+
   if (!targetUser) {
     res.status(404);
     throw new Error('User not found');
   }
+
+  const isBlocked = (targetUser.blockedUsers || []).some(id => id.toString() === currentUserId.toString()) ||
+                    (currentUser?.blockedUsers || []).some(id => id.toString() === targetId.toString());
+
+  if (isBlocked) {
+    res.status(404);
+    throw new Error('User not found');
+  }
+
+  // Remove internal fields before sending
+  delete targetUser.blockedUsers;
+  delete targetUser.password;
+  delete targetUser.otp;
+  delete targetUser.otpExpires;
+  delete targetUser.emailOtp;
+  delete targetUser.emailOtpExpires;
+  delete targetUser.resetPasswordOtp;
+  delete targetUser.resetPasswordOtpExpires;
+  delete targetUser.moderationReports;
+  delete targetUser.moderationTags;
+  delete targetUser.pushToken;
+  delete targetUser.email;
+  delete targetUser.phone;
+
   res.json(targetUser);
 }));
 

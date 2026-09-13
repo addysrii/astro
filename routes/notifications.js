@@ -4,14 +4,14 @@ const asyncHandler = require('express-async-handler');
 const { protect } = require('../middleware/auth');
 const Notification = require('../models/Notification');
 const User = require('../models/User');
-const jwt = require('jsonwebtoken');
+const { verifyToken } = require('../config/jwt');
 
 // Helper: extract userId from Bearer token without throwing on expiry/invalid
 const tryDecodeUserId = (req) => {
   try {
     const authHeader = req.headers?.authorization || '';
     if (!authHeader.startsWith('Bearer ')) return null;
-    const decoded = jwt.verify(authHeader.split(' ')[1], process.env.JWT_SECRET || 'secret');
+    const decoded = verifyToken(authHeader.split(' ')[1]);
     return decoded?.id || decoded?._id || null;
   } catch (_) {
     return null;

@@ -11,6 +11,10 @@ const { createNotification } = require('../utils/notifications');
 
 const { createRateLimiter } = require('../middleware/rateLimiter');
 
+if (process.env.NODE_ENV === 'production' && (!process.env.ADMIN_PASSWORD || process.env.ADMIN_PASSWORD === 'auraadmin@2026')) {
+  console.error('[CRITICAL SECURITY WARNING] ADMIN_PASSWORD must be changed from default in production!');
+}
+
 const ADMIN_USERNAME = process.env.ADMIN_USERNAME || 'admin';
 const ADMIN_PASSWORD = process.env.ADMIN_PASSWORD || 'auraadmin@2026';
 const ADMIN_SECRET = process.env.ADMIN_SECRET || 'aura_admin_secure_jwt_secret_token_key_2026';
@@ -245,7 +249,7 @@ router.get('/users', asyncHandler(async (req, res) => {
   }
 
   if (tier && tier !== 'all') {
-    query.subscriptionTier = tier;
+    query.tier = tier;
   }
 
   if (gender && gender !== 'all') {
@@ -263,7 +267,7 @@ router.get('/users', asyncHandler(async (req, res) => {
 
   const [users, totalCount] = await Promise.all([
     User.find(query)
-      .select('name phone email photos isVerified subscriptionTier gender location zodiacSign createdAt pushToken isBanned')
+      .select('name phone email photos isVerified tier isPremium gender location zodiacSign createdAt pushToken isBanned')
       .sort({ createdAt: -1 })
       .skip(skip)
       .limit(parsedLimit),
@@ -639,6 +643,18 @@ router.get('/campaigns', asyncHandler(async (req, res) => {
   res.json({
     success: true,
     campaigns
+  });
+}));
+
+// ── GET /api/admin/deletion-reasons: Feedback Analytics on Deleted Accounts ──
+router.get('/deletion-reasons', adminProtect, asyncHandler(async (req, res) => {
+  const DeletionReason = require('../models/DeletionReason');
+  const reasons = await DeletionReason.find().sort({ createdAt: -1 }).limit(100);
+  const totalCount = await DeletionReason.countDocuments();
+  res.json({
+    success: true,
+    count: totalCount,
+    reasons
   });
 }));
 

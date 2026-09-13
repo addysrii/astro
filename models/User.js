@@ -6,13 +6,16 @@ const userSchema = new mongoose.Schema({
   phone: { type: String, unique: true, sparse: true },
   googleId: { type: String, unique: true, sparse: true },
   appleId: { type: String, unique: true, sparse: true },
-  password: { type: String },
-  otp: { type: String },
-  otpExpires: { type: Date },
-  emailOtp: { type: String },
-  emailOtpExpires: { type: Date },
-  resetPasswordOtp: { type: String },
-  resetPasswordOtpExpires: { type: Date },
+  password: { type: String, select: false },
+  otp: { type: String, select: false },
+  otpExpires: { type: Date, select: false },
+  otpFailedAttempts: { type: Number, default: 0, select: false },
+  emailOtp: { type: String, select: false },
+  emailOtpExpires: { type: Date, select: false },
+  emailOtpFailedAttempts: { type: Number, default: 0, select: false },
+  resetPasswordOtp: { type: String, select: false },
+  resetPasswordOtpExpires: { type: Date, select: false },
+  resetPasswordOtpFailedAttempts: { type: Number, default: 0, select: false },
   emailVerified: { type: Boolean, default: false },
   dob: { type: Date },
   gender: { type: String },
@@ -169,5 +172,22 @@ const userSchema = new mongoose.Schema({
 userSchema.index({ gender: 1, isVerified: 1 });
 userSchema.index({ likes: 1 });
 userSchema.index({ blockedUsers: 1 });
+
+const sanitizeUserObject = (doc, ret) => {
+  delete ret.password;
+  delete ret.otp;
+  delete ret.otpExpires;
+  delete ret.otpFailedAttempts;
+  delete ret.emailOtp;
+  delete ret.emailOtpExpires;
+  delete ret.emailOtpFailedAttempts;
+  delete ret.resetPasswordOtp;
+  delete ret.resetPasswordOtpExpires;
+  delete ret.resetPasswordOtpFailedAttempts;
+  return ret;
+};
+
+userSchema.set('toJSON', { transform: sanitizeUserObject });
+userSchema.set('toObject', { transform: sanitizeUserObject });
 
 module.exports = mongoose.model('User', userSchema);
