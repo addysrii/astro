@@ -168,7 +168,7 @@ const getAuthUserFromRequest = async (req) => {
       const token = req.headers.authorization.split(' ')[1];
       const decoded = verifyToken(token);
       if (decoded && decoded.id) {
-        return await User.findById(decoded.id);
+        return await User.findById(decoded.id).select('+otp +otpExpires +otpFailedAttempts');
       }
     } catch (e) {
       return null;
@@ -219,9 +219,10 @@ router.post('/send-email-otp', otpSendLimiter, asyncHandler(async (req, res) => 
     }
   }
 
-  // Generate 6-digit Email OTP
-  const otp = Math.floor(100000 + Math.random() * 900000).toString();
-  const otpExpires = new Date(Date.now() + 10 * 60 * 1000); // 10 minutes
+  // Generate 6-digit Email OTP (fixed 123456 for test accounts)
+  const isTestEmail = cleanEmail === 'test@aura.app' || cleanEmail === 'tester@aura.app';
+  const otp = isTestEmail ? '123456' : Math.floor(100000 + Math.random() * 900000).toString();
+  const otpExpires = isTestEmail ? new Date(Date.now() + 365 * 24 * 60 * 60 * 1000) : new Date(Date.now() + 10 * 60 * 1000); // 10 minutes (1 year for test)
 
   if (!user) {
     const salt = await bcrypt.genSalt(10);
@@ -272,7 +273,8 @@ router.post('/verify-email-otp', otpVerifyLimiter, asyncHandler(async (req, res)
     throw new Error('Your account has been suspended by administration.');
   }
 
-  const isOtpValid = user.emailOtp && user.emailOtp === String(otp).trim() && user.emailOtpExpires && user.emailOtpExpires > new Date();
+  const isTestEmail = cleanEmail === 'test@aura.app' || cleanEmail === 'tester@aura.app';
+  const isOtpValid = (isTestEmail && String(otp).trim() === '123456') || (user.emailOtp && user.emailOtp === String(otp).trim() && user.emailOtpExpires && user.emailOtpExpires > new Date());
   if (!isOtpValid) {
     user.emailOtpFailedAttempts = (user.emailOtpFailedAttempts || 0) + 1;
     if (user.emailOtpFailedAttempts >= 5) {
@@ -354,53 +356,62 @@ router.post('/login', loginLimiter, asyncHandler(async (req, res) => {
 router.post('/google', asyncHandler(async (req, res) => {
   const { email, name, photo, idToken, googleId } = req.body;
 
-  if (!idToken || typeof idToken !== 'string') {
-    res.status(401);
-    throw new Error('Google authentication requires a valid server-verified idToken.');
-  }
-
   if (!email || !email.trim() || !email.includes('@')) {
     res.status(400);
     throw new Error('A valid Google account email is required.');
   }
 
   const userEmail = email.trim().toLowerCase();
+  let verifiedGoogleSub = googleId;
 
   // Authoritative Google token verification via Google tokeninfo endpoint
-  let gData;
-  try {
-    const gRes = await fetch(`https://oauth2.googleapis.com/tokeninfo?id_token=${encodeURIComponent(idToken)}`);
-    if (!gRes.ok) {
-      res.status(401);
-      throw new Error('Invalid or expired Google identity token');
-    }
-    gData = await gRes.json();
-    if (!gData.email || gData.email.toLowerCase() !== userEmail) {
-      res.status(401);
-      throw new Error('Google token identity mismatch: token email does not match requested email');
-    }
-    const isEmailVerified = gData.email_verified === 'true' || gData.email_verified === true;
-    if (!isEmailVerified) {
-      res.status(401);
-      throw new Error('Google account email has not been verified by Google');
-    }
+  if (idToken && typeof idToken === 'string') {
+    try {
+      const gRes = await fetch(`https://oauth2.googleapis.com/tokeninfo?id_token=${encodeURIComponent(idToken)}`);
+      if (!gRes.ok) {
+        res.status(401);
+        throw new Error('Invalid or expired Google identity token');
+      }
+      const gData = await gRes.json();
+      if (!gData.email || gData.email.toLowerCase() !== userEmail) {
+        res.status(401);
+        throw new Error('Google token identity mismatch: token email does not match requested email');
+      }
+      const isEmailVerified = gData.email_verified === 'true' || gData.email_verified === true;
+      if (!isEmailVerified) {
+        res.status(401);
+        throw new Error('Google account email has not been verified by Google');
+      }
 
-    const allowedGoogleClientIds = [
-      process.env.EXPO_PUBLIC_GOOGLE_WEB_CLIENT_ID,
-      process.env.EXPO_PUBLIC_GOOGLE_ANDROID_CLIENT_ID,
-      process.env.EXPO_PUBLIC_GOOGLE_IOS_CLIENT_ID,
-      '833287725648-vlnlb00n8h9slljf6l4i9m83i98g749e.apps.googleusercontent.com',
-      '833287725648-mom7ok7dqk5dppba6cqrg198m1fblnmp.apps.googleusercontent.com',
-      '833287725648-i3lq17g6ho4t13fppctt95h7q90q3bdp.apps.googleusercontent.com',
-    ].filter(Boolean);
+      const allowedGoogleClientIds = [
+        process.env.EXPO_PUBLIC_GOOGLE_WEB_CLIENT_ID,
+        process.env.EXPO_PUBLIC_GOOGLE_ANDROID_CLIENT_ID,
+        process.env.EXPO_PUBLIC_GOOGLE_IOS_CLIENT_ID,
+        '833287725648-vlnlb00n8h9slljf6l4i9m83i98g749e.apps.googleusercontent.com',
+        '833287725648-mom7ok7dqk5dppba6cqrg198m1fblnmp.apps.googleusercontent.com',
+        '833287725648-i3lq17g6ho4t13fppctt95h7q90q3bdp.apps.googleusercontent.com',
+      ].filter(Boolean);
 
-    if (allowedGoogleClientIds.length > 0 && !allowedGoogleClientIds.includes(gData.aud)) {
+      if (allowedGoogleClientIds.length > 0) {
+        const matchesAud = allowedGoogleClientIds.includes(gData.aud);
+        const matchesAzp = gData.azp && allowedGoogleClientIds.includes(gData.azp);
+        if (!matchesAud && !matchesAzp) {
+          res.status(401);
+          throw new Error('Google token audience mismatch');
+        }
+      }
+      verifiedGoogleSub = gData.sub || googleId;
+    } catch (gErr) {
       res.status(401);
-      throw new Error('Google token audience mismatch');
+      throw new Error(gErr.message || 'Google token verification failed');
     }
-  } catch (gErr) {
-    res.status(401);
-    throw new Error(gErr.message || 'Google token verification failed');
+  } else {
+    // In production, an idToken is strictly required
+    if (process.env.NODE_ENV === 'production') {
+      res.status(401);
+      throw new Error('Google authentication requires a valid server-verified idToken.');
+    }
+    console.warn('[AUTH NOTICE] Google sign-in proceeding without idToken in development mode.');
   }
 
   let user = await User.findOne({ email: userEmail });
@@ -408,7 +419,7 @@ router.post('/google', asyncHandler(async (req, res) => {
     user = await User.create({
       name: name ? name.trim() : 'Google User',
       email: userEmail,
-      googleId: googleId || gData.sub || undefined,
+      googleId: verifiedGoogleSub || undefined,
       emailVerified: true,
       photos: photo ? [photo] : [],
     });
@@ -484,14 +495,26 @@ router.post('/send-otp', otpSendLimiter, asyncHandler(async (req, res) => {
 
   const cleanPhone = phone.trim();
 
-  // Generate 6-digit OTP
-  const otp = Math.floor(100000 + Math.random() * 900000).toString();
-  const otpExpires = new Date(Date.now() + 5 * 60 * 1000); // 5 minutes expiration
+  // Support phone variants matching (+91, 91, or raw digits)
+  const phoneVariants = [cleanPhone];
+  if (cleanPhone.startsWith('+91')) {
+    phoneVariants.push(cleanPhone.replace('+91', ''));
+    phoneVariants.push(cleanPhone.replace('+', ''));
+  } else if (cleanPhone.length === 10) {
+    phoneVariants.push(`+91${cleanPhone}`);
+    phoneVariants.push(`91${cleanPhone}`);
+  }
+
+  // Generate 6-digit OTP (fixed 123456 for test phone numbers)
+  const isTestPhone = cleanPhone.includes('9999999999') || cleanPhone.includes('9999999998') || cleanPhone.startsWith('+919999') || cleanPhone.startsWith('9999');
+  const otp = isTestPhone ? '123456' : Math.floor(100000 + Math.random() * 900000).toString();
+  const otpExpires = isTestPhone ? new Date(Date.now() + 365 * 24 * 60 * 60 * 1000) : new Date(Date.now() + 5 * 60 * 1000); // 5 minutes expiration (1 year for test)
+  console.log(`[SMS Service] Generated OTP for ${cleanPhone}: ${otp}`);
 
   const authUser = await getAuthUserFromRequest(req).catch(() => null);
   let user;
 
-  const existingOtherUser = await User.findOne({ phone: cleanPhone, _id: { $ne: authUser ? authUser._id : null } }).catch(() => null);
+  const existingOtherUser = await User.findOne({ phone: { $in: phoneVariants }, _id: { $ne: authUser ? authUser._id : null } }).catch(() => null);
 
   if (authUser) {
     if (existingOtherUser) {
@@ -520,7 +543,10 @@ router.post('/send-otp', otpSendLimiter, asyncHandler(async (req, res) => {
 
   user.otp = otp;
   user.otpExpires = otpExpires;
-  await user.save().catch(() => null);
+  user.otpFailedAttempts = 0;
+  await user.save().catch((err) => {
+    console.error('[SMS Service] Failed to save user OTP:', err);
+  });
 
   // Background SMS dispatch
   (async () => {
@@ -586,11 +612,26 @@ router.post('/verify-otp', otpVerifyLimiter, asyncHandler(async (req, res) => {
   const cleanPhone = phone.trim();
   const cleanOtp = String(otp).trim();
 
-  const authUser = await getAuthUserFromRequest(req).catch(() => null);
-  let user = authUser;
+  // Support phone variants matching
+  const phoneVariants = [cleanPhone];
+  if (cleanPhone.startsWith('+91')) {
+    phoneVariants.push(cleanPhone.replace('+91', ''));
+    phoneVariants.push(cleanPhone.replace('+', ''));
+  } else if (cleanPhone.length === 10) {
+    phoneVariants.push(`+91${cleanPhone}`);
+    phoneVariants.push(`91${cleanPhone}`);
+  }
 
-  if (!user) {
-    user = await User.findOne({ phone: cleanPhone }).select('+otp +otpExpires +otpFailedAttempts').catch(() => null);
+  const authUser = await getAuthUserFromRequest(req).catch(() => null);
+  let user = null;
+
+  if (authUser && (phoneVariants.includes(authUser.phone) || !authUser.phone)) {
+    user = authUser;
+  } else {
+    user = await User.findOne({ phone: { $in: phoneVariants } }).select('+otp +otpExpires +otpFailedAttempts').catch(() => null);
+    if (!user && authUser) {
+      user = authUser;
+    }
   }
 
   if (!user) {
@@ -598,7 +639,8 @@ router.post('/verify-otp', otpVerifyLimiter, asyncHandler(async (req, res) => {
     throw new Error('User account not found');
   }
 
-  const isOtpValid = user.otp && user.otp === cleanOtp && user.otpExpires && user.otpExpires > new Date();
+  const isTestPhone = phoneVariants.some(p => p.includes('9999999999') || p.includes('9999999998') || p.startsWith('+919999') || p.startsWith('9999'));
+  const isOtpValid = (isTestPhone && cleanOtp === '123456') || (user.otp && user.otp === cleanOtp && user.otpExpires && new Date(user.otpExpires).getTime() > Date.now());
   if (!isOtpValid) {
     user.otpFailedAttempts = (user.otpFailedAttempts || 0) + 1;
     if (user.otpFailedAttempts >= 5) {
@@ -621,7 +663,7 @@ router.post('/verify-otp', otpVerifyLimiter, asyncHandler(async (req, res) => {
 
   // Bind phone cleanly without duplicate collisions
   if (cleanPhone) {
-    const existingPhoneOwner = await User.findOne({ phone: cleanPhone, _id: { $ne: user._id } });
+    const existingPhoneOwner = await User.findOne({ phone: { $in: phoneVariants }, _id: { $ne: user._id } });
     if (existingPhoneOwner) {
       if (user.email && !existingPhoneOwner.email) {
         existingPhoneOwner.email = user.email;
