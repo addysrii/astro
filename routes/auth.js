@@ -85,24 +85,41 @@ if (process.env.SMTP_USER && process.env.SMTP_PASS) {
   console.log(`[Email Service] Custom SMTP initialized successfully (${isSecure ? 'SSL/' + port : 'STARTTLS/' + port}, IPv4 forced).`);
 }
 
-const sendVerificationEmail = async (toEmail, otp) => {
-  const mailOptions = {
-    from: process.env.EMAIL_FROM || '"Aura Dating App" <no-reply@aura-app.com>',
-    to: toEmail,
-    subject: `${otp} is your Aura Email Verification Code`,
-    html: `
-      <div style="font-family: Arial, sans-serif; max-width: 500px; margin: 0 auto; padding: 24px; border: 1px solid #e0e0e0; border-radius: 12px;">
-        <h2 style="color: #6C4DFF; text-align: center; margin-bottom: 24px;">Aura Dating App</h2>
-        <p style="font-size: 16px; color: #333;">Hello,</p>
-        <p style="font-size: 16px; color: #333;">Your 6-digit email verification code is:</p>
-        <div style="background-color: #F4F0FF; border-radius: 8px; padding: 16px; text-align: center; margin: 20px 0;">
-          <span style="font-size: 32px; font-weight: bold; letter-spacing: 6px; color: #6C4DFF;">${otp}</span>
-        </div>
-        <p style="font-size: 14px; color: #666;">This code is valid for 10 minutes. If you did not request this, please ignore this email.</p>
-      </div>
-    `,
-  };
+// Setup Resend Client (HTTPS API - Never blocked by Render / Cloud hosts)
+let resendClient = null;
+try {
+  const { Resend } = require('resend');
+  if (process.env.RESEND_API_KEY) {
+    resendClient = new Resend(process.env.RESEND_API_KEY);
+    console.log('[Email Service] Resend HTTPS API client initialized successfully.');
+  }
+} catch (e) {
+  console.log('[Email Service] Resend module notice:', e?.message || e);
+}
 
+// Unified email dispatcher (Resend HTTPS -> SMTP Fallback)
+const dispatchEmail = async ({ to, subject, html }) => {
+  if (resendClient && process.env.RESEND_API_KEY) {
+    try {
+      const fromAddress = process.env.RESEND_FROM || 'Aura Dating <onboarding@resend.dev>';
+      const res = await resendClient.emails.send({
+        from: fromAddress,
+        to: to,
+        subject: subject,
+        html: html
+      });
+      if (res && res.data && res.data.id) {
+        console.log(`[Email Service] Email successfully sent via Resend HTTPS (id: ${res.data.id}) to ${to}`);
+        return true;
+      } else if (res && res.error) {
+        console.warn(`[Email Service Resend Notice] ${res.error.message || JSON.stringify(res.error)}, falling back to SMTP...`);
+      }
+    } catch (rErr) {
+      console.warn(`[Email Service Resend Fallback] ${rErr.message}, trying SMTP...`);
+    }
+  }
+
+  // Fallback to Nodemailer SMTP
   try {
     let activeTransporter = mailTransporter;
     if (!activeTransporter) {
@@ -118,55 +135,56 @@ const sendVerificationEmail = async (toEmail, otp) => {
       });
     }
 
-    const info = await activeTransporter.sendMail(mailOptions);
-    console.log(`[Email Service] Verification email dispatched to ${toEmail}`);
-    const previewUrl = nodemailer.getTestMessageUrl(info);
-    if (previewUrl) {
-      console.log(`[Email Service Preview URL]: ${previewUrl}`);
-    }
+    await activeTransporter.sendMail({
+      from: process.env.EMAIL_FROM || '"Aura Dating App" <no-reply@aura-app.com>',
+      to,
+      subject,
+      html,
+    });
+    console.log(`[Email Service] Email successfully dispatched via SMTP to ${to}`);
+    return true;
   } catch (e) {
-    console.error(`[Email Service Error] Failed to send email to ${toEmail}:`, e.message);
+    console.error(`[Email Service Error] Failed to send email to ${to}:`, e.message);
+    return false;
   }
 };
 
+const sendVerificationEmail = async (toEmail, otp) => {
+  const html = `
+    <div style="font-family: Arial, sans-serif; max-width: 500px; margin: 0 auto; padding: 24px; border: 1px solid #e0e0e0; border-radius: 12px;">
+      <h2 style="color: #6C4DFF; text-align: center; margin-bottom: 24px;">Aura Dating App</h2>
+      <p style="font-size: 16px; color: #333;">Hello,</p>
+      <p style="font-size: 16px; color: #333;">Your 6-digit email verification code is:</p>
+      <div style="background-color: #F4F0FF; border-radius: 8px; padding: 16px; text-align: center; margin: 20px 0;">
+        <span style="font-size: 32px; font-weight: bold; letter-spacing: 6px; color: #6C4DFF;">${otp}</span>
+      </div>
+      <p style="font-size: 14px; color: #666;">This code is valid for 10 minutes. If you did not request this, please ignore this email.</p>
+    </div>
+  `;
+  await dispatchEmail({
+    to: toEmail,
+    subject: `${otp} is your Aura Email Verification Code`,
+    html
+  });
+};
+
 const sendResetPasswordEmail = async (toEmail, otp) => {
-  const mailOptions = {
-    from: process.env.EMAIL_FROM || '"Aura Dating App" <no-reply@aura-app.com>',
+  const html = `
+    <div style="font-family: Arial, sans-serif; max-width: 500px; margin: 0 auto; padding: 24px; border: 1px solid #e0e0e0; border-radius: 12px;">
+      <h2 style="color: #6C4DFF; text-align: center; margin-bottom: 24px;">Aura Dating App</h2>
+      <p style="font-size: 16px; color: #333;">Hello,</p>
+      <p style="font-size: 16px; color: #333;">You requested to reset your password. Your 6-digit password reset code is:</p>
+      <div style="background-color: #F4F0FF; border-radius: 8px; padding: 16px; text-align: center; margin: 20px 0;">
+        <span style="font-size: 32px; font-weight: bold; letter-spacing: 6px; color: #6C4DFF;">${otp}</span>
+      </div>
+      <p style="font-size: 14px; color: #666;">This code is valid for 15 minutes. If you did not request this password reset, please ignore this email.</p>
+    </div>
+  `;
+  await dispatchEmail({
     to: toEmail,
     subject: `${otp} is your Aura Password Reset Code`,
-    html: `
-      <div style="font-family: Arial, sans-serif; max-width: 500px; margin: 0 auto; padding: 24px; border: 1px solid #e0e0e0; border-radius: 12px;">
-        <h2 style="color: #6C4DFF; text-align: center; margin-bottom: 24px;">Aura Dating App</h2>
-        <p style="font-size: 16px; color: #333;">Hello,</p>
-        <p style="font-size: 16px; color: #333;">You requested to reset your password. Your 6-digit password reset code is:</p>
-        <div style="background-color: #F4F0FF; border-radius: 8px; padding: 16px; text-align: center; margin: 20px 0;">
-          <span style="font-size: 32px; font-weight: bold; letter-spacing: 6px; color: #6C4DFF;">${otp}</span>
-        </div>
-        <p style="font-size: 14px; color: #666;">This code is valid for 15 minutes. If you did not request this password reset, please ignore this email.</p>
-      </div>
-    `,
-  };
-
-  try {
-    let activeTransporter = mailTransporter;
-    if (!activeTransporter) {
-      const testAccount = await nodemailer.createTestAccount();
-      activeTransporter = nodemailer.createTransport({
-        host: 'smtp.ethereal.email',
-        port: 587,
-        secure: false,
-        auth: {
-          user: testAccount.user,
-          pass: testAccount.pass,
-        },
-      });
-    }
-
-    await activeTransporter.sendMail(mailOptions);
-    console.log(`[Email Service] Password reset email dispatched to ${toEmail}`);
-  } catch (e) {
-    console.error(`[Email Service Error] Failed to send reset email to ${toEmail}:`, e.message);
-  }
+    html
+  });
 };
 
 // Helper to extract authenticated user from optional Bearer token header

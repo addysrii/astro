@@ -32,6 +32,7 @@
     "razorpay": "^2.9.8",
     "react": "19.1.0",
     "react-native": "0.81.5",
+    "resend": "^6.28.1",
     "socket.io": "^4.8.3",
     "twilio": "^6.0.2"
   },
