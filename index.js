@@ -1,5 +1,9 @@
 console.log('Starting Astro Backend Server...');
 require('dotenv').config();
+const dns = require('dns');
+if (dns.setDefaultResultOrder) {
+  dns.setDefaultResultOrder('ipv4first');
+}
 const express = require('express');
 const morgan = require('morgan');
 const cors = require('cors');

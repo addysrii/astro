@@ -64,17 +64,25 @@ console.log(`[SMS Service] Active provider: ${smsProvider.toUpperCase()}`);
 
 // Setup Nodemailer Transporter
 let mailTransporter = null;
-if (process.env.SMTP_HOST && process.env.SMTP_USER && process.env.SMTP_PASS) {
+if (process.env.SMTP_USER && process.env.SMTP_PASS) {
+  const isGmail = (process.env.SMTP_HOST || '').includes('gmail') || (process.env.SMTP_USER || '').includes('gmail');
+  const port = parseInt(process.env.SMTP_PORT || (isGmail ? '465' : '587'));
+  const isSecure = process.env.SMTP_SECURE === 'true' || port === 465;
+
   mailTransporter = nodemailer.createTransport({
-    host: process.env.SMTP_HOST,
-    port: parseInt(process.env.SMTP_PORT || '587'),
-    secure: process.env.SMTP_SECURE === 'true',
+    host: process.env.SMTP_HOST || 'smtp.gmail.com',
+    port: port,
+    secure: isSecure,
+    family: 4, // Forces IPv4 to eliminate cloud host connect ENETUNREACH errors
+    connectionTimeout: 15000,
+    greetingTimeout: 15000,
+    socketTimeout: 20000,
     auth: {
       user: process.env.SMTP_USER,
       pass: process.env.SMTP_PASS,
     },
   });
-  console.log('[Email Service] Custom SMTP initialized successfully.');
+  console.log(`[Email Service] Custom SMTP initialized successfully (${isSecure ? 'SSL/' + port : 'STARTTLS/' + port}, IPv4 forced).`);
 }
 
 const sendVerificationEmail = async (toEmail, otp) => {
