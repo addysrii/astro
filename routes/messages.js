@@ -250,7 +250,7 @@ router.post('/date-planner', protect, asyncHandler(async (req, res) => {
   res.json({ success: true, datePlan });
 }));
 
-// POST /api/messages/wingman-generate - Live LLM Cosmic Wingman (1-on-1)
+// POST /api/messages/wingman-generate - Live LLM Cosmic Wingman
 router.post('/wingman-generate', protect, asyncHandler(async (req, res) => {
   const { targetUserId, mode = 'icebreakers', lastMessages = [] } = req.body;
   const { generateLlmWingman } = require('../services/aiCoachService');
@@ -263,20 +263,6 @@ router.post('/wingman-generate', protect, asyncHandler(async (req, res) => {
   });
   res.json({ success: Boolean(result), data: result });
 }));
-
-// POST /api/messages/global-coach - Global Conversational Dating AI (Miss Minutes Persona)
-router.post('/global-coach', protect, asyncHandler(async (req, res) => {
-  const { message, conversationHistory = [], quickAction = null } = req.body;
-  const { generateGlobalDatingAi } = require('../services/aiCoachService');
-  const result = await generateGlobalDatingAi({
-    currentUser: req.user,
-    prompt: message,
-    conversationHistory,
-    quickAction
-  });
-  res.json({ success: Boolean(result), data: result });
-}));
-
 
 // Edit a message — PUT /api/messages/:id
 router.put('/:id', protect, asyncHandler(async (req, res) => {
