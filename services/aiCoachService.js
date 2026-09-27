@@ -219,11 +219,131 @@ Output MUST be raw JSON:
   return null;
 }
 
+/**
+ * Global Conversational Dating AI Coach (Miss Minutes Persona)
+ */
+async function generateGlobalDatingAi({ currentUser, prompt, conversationHistory = [], quickAction = null }) {
+  const apiKey = process.env.OPENAI_API_KEY || process.env.GROK_API_KEY || process.env.XAI_API_KEY;
+  const isGrok = !process.env.OPENAI_API_KEY && (process.env.GROK_API_KEY || process.env.XAI_API_KEY);
+  const endpoint = isGrok
+    ? 'https://api.x.ai/v1/chat/completions'
+    : 'https://api.openai.com/v1/chat/completions';
+  const model = isGrok ? 'grok-beta' : (process.env.OPENAI_MODEL || 'gpt-4o-mini');
+
+  const currentName = currentUser?.name?.split(' ')[0] || 'darling';
+  const currentZodiac = currentUser?.zodiacSign || currentUser?.sunSign || 'the cosmos';
+  const currentMoon = currentUser?.moonSign || 'intuitive';
+  const currentBio = currentUser?.bio || '';
+  const currentInterests = Array.isArray(currentUser?.interests) ? currentUser.interests.join(', ') : '';
+  const currentAge = currentUser?.age || '';
+  const currentCity = currentUser?.location?.city || '';
+  const currentIntent = currentUser?.relationshipIntent || currentUser?.intent || 'meaningful connection';
+
+  if (!apiKey) {
+    return {
+      reply: `Hey y'all! I'm Aura, your cosmic dating assistant and timeline guardian. As a ${currentZodiac}, your natural magnetics are aligned for high-status attraction right now. What can I help you navigate today, darling? ✦`,
+      followUps: ["Review my dating profile", "Who is my best astrological match?", "Today's love forecast"]
+    };
+  }
+
+  const systemPrompt = `You are Aura, an enchanting, witty, slightly cheekily omniscient Miss Minutes-style cosmic dating assistant and wingman from a luxury astrology dating app.
+Tone & Persona:
+- Warm southern charm meets sleek editorial wit ("Hey y'all!", "For all time. Always.", "darling", "sugar", "sweetheart").
+- High status, playful, wise, perceptive, never cringey, never generic dating advice.
+- Elegant celestial typography & symbols (✦, ✧, ✨, 🥂, 🪐). Never use tacky yellow face emojis (no laughing face or winking emojis).
+- Deeply knowledgeable about both modern dating psychology and real Vedic/Western astrological synastry.
+
+User Profile Context:
+- Name: ${currentName}
+- Age: ${currentAge || 'Not specified'}
+- Location: ${currentCity || 'Cosmic Traveler'}
+- Sun / Zodiac: ${currentZodiac}
+- Moon Sign: ${currentMoon}
+- Relationship Intent: ${currentIntent}
+- Bio: "${currentBio || 'No bio written yet'}"
+- Interests: ${currentInterests || 'Astrology, deep conversations'}
+
+Instructions:
+1. When asked to "Roast" or "Review" their profile: Give a loving, witty, brutally perceptive critique of their bio, interests, and dating strategy, followed by 2-3 specific cosmic upgrades.
+2. When asked about compatibility: Break down their elemental synergy (Fire/Earth/Air/Water) and Vedic compatibility with other signs.
+3. When asked about conversation momentum or dates: Give confident, authentic, non-needy advice.
+4. Output MUST be raw JSON:
+{
+  "reply": "Your response as Aura in markdown format...",
+  "followUps": ["3 concise follow-up prompts the user might want to ask next"]
+}`;
+
+  const formattedMessages = [
+    { role: 'system', content: systemPrompt }
+  ];
+
+  if (Array.isArray(conversationHistory) && conversationHistory.length > 0) {
+    const recentHistory = conversationHistory.slice(-6);
+    for (const msg of recentHistory) {
+      if (msg.role === 'user' || msg.role === 'assistant') {
+        formattedMessages.push({
+          role: msg.role,
+          content: msg.text || msg.content || ''
+        });
+      }
+    }
+  }
+
+  const userQuery = quickAction ? `[User selected quick action: ${quickAction}]: ${prompt || quickAction}` : (prompt || 'Hello Aura!');
+  formattedMessages.push({
+    role: 'user',
+    content: userQuery
+  });
+
+  try {
+    const response = await fetch(endpoint, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'Authorization': `Bearer ${apiKey}`
+      },
+      body: JSON.stringify({
+        model,
+        messages: formattedMessages,
+        temperature: 0.75,
+        max_tokens: 800
+      })
+    });
+
+    if (response.ok) {
+      const data = await response.json();
+      let content = data.choices?.[0]?.message?.content || '';
+      content = content.replace(/```json/g, '').replace(/```/g, '').trim();
+      try {
+        const parsed = JSON.parse(content);
+        return {
+          reply: parsed.reply || content,
+          followUps: Array.isArray(parsed.followUps) ? parsed.followUps.slice(0, 3) : []
+        };
+      } catch (jsonErr) {
+        return {
+          reply: content,
+          followUps: ["Who is my best astrological match?", "Review my profile", "Today's love forecast"]
+        };
+      }
+    }
+  } catch (err) {
+    console.warn('[Global AI Coach] LLM generation error:', err.message);
+  }
+
+  return {
+    reply: `Hey y'all! I'm Aura, your cosmic dating assistant and timeline guardian. As a ${currentZodiac}, your natural magnetics are aligned for high-status attraction right now. What can I help you navigate today, darling? ✦`,
+    followUps: ["Review my dating profile", "Who is my best astrological match?", "Today's love forecast"]
+  };
+}
+
 module.exports = {
   generateCoachedReplies,
   analyzeConversation,
   generateCompatibilityReport,
   detectFlags,
   generateDateIdeas,
-  generateLlmWingman
+  generateLlmWingman,
+  generateGlobalDatingAi
 };
+
