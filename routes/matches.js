@@ -175,6 +175,232 @@ router.get('/', protect, asyncHandler(async (req, res) => {
   res.json(matchesWithMessages);
 }));
 
+// GET /api/matches/timeline-oversight - Miss Minutes Omniscient Sacred Timeline Oversight
+router.get('/timeline-oversight', protect, asyncHandler(async (req, res) => {
+  const currentUserId = req.user._id;
+  const Message = require('../models/Message');
+
+  const [currentUser, matches] = await Promise.all([
+    User.findById(currentUserId).lean(),
+    Match.find({ users: currentUserId })
+      .populate('users', 'name photos photo dob bio zodiacSign moonSign vedicChart location interests profession relationshipIntent')
+      .lean()
+  ]);
+
+  const otherUserIds = [];
+  const validMatches = (matches || []).filter(m => {
+    const other = (m.users || []).find(u => u && String(u._id) !== String(currentUserId));
+    if (other && other._id) {
+      otherUserIds.push(other._id);
+      return true;
+    }
+    return false;
+  });
+
+  const recentMessages = await Message.find({
+    $or: [
+      { from: currentUserId, to: { $in: otherUserIds } },
+      { from: { $in: otherUserIds }, to: currentUserId }
+    ]
+  }).sort({ createdAt: -1 }).lean();
+
+  const latestMsgMap = new Map();
+  const threadCountMap = new Map();
+
+  recentMessages.forEach(msg => {
+    const otherId = String(msg.from) === String(currentUserId) ? String(msg.to) : String(msg.from);
+    if (!latestMsgMap.has(otherId)) {
+      latestMsgMap.set(otherId, msg);
+    }
+    threadCountMap.set(otherId, (threadCountMap.get(otherId) || 0) + 1);
+  });
+
+  let needsReplyCount = 0;
+  let waitingReplyCount = 0;
+  let highHeatCount = 0;
+  let dormantCount = 0;
+
+  const alerts = [];
+  const threads = validMatches.map(m => {
+    const other = (m.users || []).find(u => u && String(u._id) !== String(currentUserId));
+    const otherId = String(other._id);
+    const lastMsg = latestMsgMap.get(otherId) || null;
+    const msgCount = threadCountMap.get(otherId) || 0;
+
+    const targetName = other?.name ? other.name.split(' ')[0] : 'Match';
+    const targetZodiac = other?.zodiacSign || 'stars';
+    const otherPhoto = (Array.isArray(other?.photos) && other.photos[0]) || other?.photo || null;
+
+    let status = 'fresh';
+    let heat = 'moderate';
+    let heatLabel = '✨ New Nexus Event';
+    let advice = `Fresh timeline branch! Send a witty, celestial opener to ${targetName} before the moment cools.`;
+    let isAwaitingMe = false;
+    let timeAgo = 'Just matched';
+    let hoursAgo = 0;
+
+    if (lastMsg) {
+      const msgTime = new Date(lastMsg.createdAt).getTime();
+      const diffMs = Date.now() - msgTime;
+      hoursAgo = Math.floor(diffMs / (1000 * 60 * 60));
+      const daysAgo = Math.floor(hoursAgo / 24);
+
+      if (hoursAgo < 1) {
+        timeAgo = 'Just now';
+      } else if (hoursAgo < 24) {
+        timeAgo = `${hoursAgo}h ago`;
+      } else {
+        timeAgo = `${daysAgo}d ago`;
+      }
+
+      const isFromOther = String(lastMsg.from) === otherId;
+
+      if (isFromOther) {
+        isAwaitingMe = true;
+        needsReplyCount++;
+        if (hoursAgo <= 6 && msgCount >= 4) {
+          status = 'high_heat';
+          heat = 'high';
+          heatLabel = '🔥 Peak Heat';
+          advice = `You and ${targetName} are in high cosmic sync! Reply promptly and pivot towards drinks this week.`;
+          highHeatCount++;
+        } else {
+          status = 'needs_reply';
+          heat = 'moderate';
+          heatLabel = '⚡ Ball In Your Court';
+          advice = `${targetName} sent you a message. Don't leave the sacred timeline hanging, darling!`;
+        }
+
+        alerts.push({
+          id: `alert-${otherId}`,
+          type: 'needs_reply',
+          targetName,
+          targetPhoto: otherPhoto,
+          matchId: m._id,
+          title: `⚡ Action Required: ${targetName}`,
+          message: `${targetName} is waiting on your reply (${timeAgo}). Keep the momentum burning! ✦`
+        });
+      } else {
+        // Last message was from current user
+        waitingReplyCount++;
+        if (hoursAgo <= 24) {
+          status = 'holding_frame';
+          heat = 'moderate';
+          heatLabel = '⏳ Hold Your Frame';
+          advice = `You sent the last message to ${targetName}. Let the timeline breathe—high-status energy never double-texts, sugar.`;
+        } else if (hoursAgo <= 72) {
+          status = 'left_on_read';
+          heat = 'simmering';
+          heatLabel = '👀 Left On Read';
+          advice = `${targetName} hasn't replied in ${daysAgo || 1} day(s). Stay patient; your worth is written in the stars.`;
+        } else {
+          status = 'dormant';
+          heat = 'cold';
+          heatLabel = '❄️ Branch Fading';
+          advice = `This connection has gone cold (${timeAgo}). Aura can help you send a high-stakes cosmic revival or let it fade.`;
+          dormantCount++;
+        }
+      }
+    }
+
+    // Compute compatibility if not set
+    let score = m.score || 88;
+    let gunas = m.gunasMatched;
+    try {
+      if (req.user && other) {
+        const comp = computeCompatibility(req.user, other);
+        score = comp.score;
+        gunas = comp.gunasMatched;
+      }
+    } catch (e) {}
+
+    return {
+      matchId: m._id,
+      targetUser: {
+        _id: otherId,
+        name: other?.name || 'Match',
+        photo: otherPhoto,
+        zodiacSign: targetZodiac,
+        moonSign: other?.moonSign,
+        bio: other?.bio,
+        interests: other?.interests || [],
+        score,
+        gunasMatched: gunas
+      },
+      lastMessage: lastMsg ? {
+        text: lastMsg.text,
+        createdAt: lastMsg.createdAt,
+        isFromOther: String(lastMsg.from) === otherId
+      } : null,
+      status,
+      heat,
+      heatLabel,
+      advice,
+      isAwaitingMe,
+      timeAgo,
+      hoursAgo
+    };
+  });
+
+  // Sort threads: actionable (needs reply) first, then high heat, then newest
+  threads.sort((a, b) => {
+    if (a.isAwaitingMe && !b.isAwaitingMe) return -1;
+    if (!a.isAwaitingMe && b.isAwaitingMe) return 1;
+    if (a.heat === 'high' && b.heat !== 'high') return -1;
+    if (a.heat !== 'high' && b.heat === 'high') return 1;
+    return a.hoursAgo - b.hoursAgo;
+  });
+
+  // Directives (Sacred Missions)
+  const directives = [
+    {
+      id: 'dir-1',
+      title: 'Maintain Cosmic Momentum',
+      description: needsReplyCount > 0
+        ? `Respond to ${needsReplyCount} waiting match(es) before the timeline cools down.`
+        : 'All conversations are currently up to date! Great timeline discipline.',
+      completed: needsReplyCount === 0,
+      icon: '⚡'
+    },
+    {
+      id: 'dir-2',
+      title: 'Hold Your Frame',
+      description: waitingReplyCount > 0
+        ? `You have ${waitingReplyCount} pending message(s). Resist the urge to double-text—let anticipation build.`
+        : 'Keep your conversational equilibrium balanced.',
+      completed: true,
+      icon: '⏳'
+    },
+    {
+      id: 'dir-3',
+      title: 'Secure The Real-World Date',
+      description: highHeatCount > 0
+        ? 'High chemistry detected! Transition your hottest match from digital chat to drinks.'
+        : 'Deepen mutual curiosity to unlock an in-person date window.',
+      completed: false,
+      icon: '🥂'
+    }
+  ];
+
+  const timelineHealth = Math.min(100, Math.max(70, Math.round(85 + (highHeatCount * 5) - (dormantCount * 3))));
+
+  res.json({
+    success: true,
+    overview: {
+      totalMatches: validMatches.length,
+      needsReplyCount,
+      waitingReplyCount,
+      highHeatCount,
+      dormantCount,
+      timelineHealth
+    },
+    alerts: alerts.slice(0, 3),
+    threads,
+    directives
+  });
+}));
+
+
 // GET candidate matches (recommendations)
 router.get('/recommendations', protect, asyncHandler(async (req, res) => {
   // Always fetch fresh from DB so likes/passes arrays are up-to-date
