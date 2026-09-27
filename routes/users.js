@@ -102,6 +102,17 @@ router.put('/me', protect, asyncHandler(async (req, res) => {
     const validNewPhotos = uniquePhotos.filter(isValidCloudPhoto);
 
     if (validNewPhotos.length > 0) {
+      const existingUser = await User.findById(req.user._id).select('photos isVerified');
+      // If user was verified, changing the primary cover photo revokes verification to prevent catfishing
+      if (existingUser?.isVerified) {
+        const oldCover = existingUser.photos?.[0];
+        const newCover = validNewPhotos[0];
+        if (oldCover && newCover && oldCover !== newCover) {
+          updates.isVerified = false;
+          updates.verificationStatus = 'UNVERIFIED';
+          updates.verifiedAt = null;
+        }
+      }
       updates.photos = validNewPhotos;
     } else {
       const existingUser = await User.findById(req.user._id).select('photos');
@@ -805,14 +816,17 @@ router.post('/verification-session/start', protect, asyncHandler(async (req, res
     throw new Error(`Too many verification attempts. Please try again in ${rateLimit.minutesLeft} minute(s).`);
   }
 
-  // 2. Validate user profile has authoritative reference photos in DB (or provided during onboarding)
-  const dbUser = await User.findById(req.user._id).select('photos name');
-  let validPhotos = (dbUser?.photos || []).filter(
-    p => p && typeof p === 'string' && !p.includes('googleusercontent.com') && !p.includes('gravatar.com') && p.length > 20
-  );
-
-  if (validPhotos.length === 0 && Array.isArray(req.body.profilePhotos) && req.body.profilePhotos.length > 0) {
+  // 2. Validate user profile has authoritative reference photos (prioritize active client photos if provided)
+  let validPhotos = [];
+  if (Array.isArray(req.body.profilePhotos) && req.body.profilePhotos.length > 0) {
     validPhotos = req.body.profilePhotos.filter(
+      p => p && typeof p === 'string' && !p.includes('googleusercontent.com') && !p.includes('gravatar.com') && p.length > 20
+    );
+  }
+
+  if (validPhotos.length === 0) {
+    const dbUser = await User.findById(req.user._id).select('photos name');
+    validPhotos = (dbUser?.photos || []).filter(
       p => p && typeof p === 'string' && !p.includes('googleusercontent.com') && !p.includes('gravatar.com') && p.length > 20
     );
   }
@@ -909,14 +923,17 @@ router.post('/verify-face', protect, asyncHandler(async (req, res) => {
   session.status = 'IN_PROGRESS';
   await session.save();
 
-  // 2. Fetch authoritative reference photos from DB (or onboarding payload fallback)
-  const dbUser = await User.findById(req.user._id).select('photos name isVerified');
-  let referencePhotos = (dbUser?.photos || []).filter(
-    p => p && typeof p === 'string' && !p.includes('googleusercontent.com') && !p.includes('gravatar.com') && p.length > 20
-  );
-
-  if (referencePhotos.length === 0 && Array.isArray(req.body.profilePhotos) && req.body.profilePhotos.length > 0) {
+  // 2. Fetch authoritative reference photos (prioritizing active client photos if provided)
+  let referencePhotos = [];
+  if (Array.isArray(req.body.profilePhotos) && req.body.profilePhotos.length > 0) {
     referencePhotos = req.body.profilePhotos.filter(
+      p => p && typeof p === 'string' && !p.includes('googleusercontent.com') && !p.includes('gravatar.com') && p.length > 20
+    );
+  }
+
+  if (referencePhotos.length === 0) {
+    const dbUser = await User.findById(req.user._id).select('photos name isVerified');
+    referencePhotos = (dbUser?.photos || []).filter(
       p => p && typeof p === 'string' && !p.includes('googleusercontent.com') && !p.includes('gravatar.com') && p.length > 20
     );
   }
@@ -967,6 +984,10 @@ router.post('/verify-face', protect, asyncHandler(async (req, res) => {
     req.user.verificationSessionId = sessionId;
     req.user.verificationVersion = '2.0_rekognition';
     req.user.verifiedAt = new Date();
+    // Persist verified reference photos so user profile reflects the verified identity
+    if (referencePhotos.length > 0) {
+      req.user.photos = referencePhotos;
+    }
     await req.user.save();
   } else {
     req.user.isVerified = false;

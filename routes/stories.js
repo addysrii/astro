@@ -226,7 +226,7 @@ router.post('/:id/reply', protect, asyncHandler(async (req, res) => {
     sender: req.user._id,
     type: 'message',
     title: `${req.user.name || 'Someone'} replied to your story`,
-    message: replyMessageText,
+    body: 'Replied to your story',
     data: { messageId: message._id, storyId: story._id }
   });
 

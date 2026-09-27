@@ -65,10 +65,13 @@ router.post('/', protect, asyncHandler(async (req, res) => {
 
   // Background in-app and push notification dispatch (only if recipient enabled message notifications)
   if (targetUser.notifMessages !== false) {
-    const isEncrypted = typeof text === 'string' && text.startsWith('e2ee:v1:');
+    const isEncrypted = typeof text === 'string' && (text.startsWith('e2ee:v1:') || text.includes('e2ee:v1:'));
+    const isStoryReply = typeof text === 'string' && text.startsWith('Replied to story:');
     const isImageMsg = typeof text === 'string' && (text.startsWith('http://') || text.startsWith('https://') || text.includes('cloudinary.com'));
     let notificationBody = 'Sent you a message';
-    if (isEncrypted) {
+    if (isStoryReply) {
+      notificationBody = 'Replied to your story';
+    } else if (isEncrypted) {
       notificationBody = 'Sent you a secure encrypted message';
     } else if (isImageMsg) {
       notificationBody = '📷 Sent a photo';
@@ -245,6 +248,20 @@ router.post('/date-planner', protect, asyncHandler(async (req, res) => {
   const targetUser = targetUserId ? await User.findById(targetUserId) : null;
   const datePlan = generateDateIdeas(req.user, targetUser, location || 'City');
   res.json({ success: true, datePlan });
+}));
+
+// POST /api/messages/wingman-generate - Live LLM Cosmic Wingman
+router.post('/wingman-generate', protect, asyncHandler(async (req, res) => {
+  const { targetUserId, mode = 'icebreakers', lastMessages = [] } = req.body;
+  const { generateLlmWingman } = require('../services/aiCoachService');
+  const targetUser = targetUserId ? await User.findById(targetUserId) : null;
+  const result = await generateLlmWingman({
+    currentUser: req.user,
+    targetUser,
+    mode,
+    lastMessages
+  });
+  res.json({ success: Boolean(result), data: result });
 }));
 
 // Edit a message — PUT /api/messages/:id

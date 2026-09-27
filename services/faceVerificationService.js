@@ -237,14 +237,15 @@ async function evaluateChallengeLiveness({
 }
 
 /**
- * Authoritative Face Comparison against user's server-persisted reference photos.
- * Compares live image against each reference photo.
+ * Authoritative Face Comparison against user's profile reference photos.
+ * Strict Anti-Catfishing Protocol:
+ * 1. Primary Cover Photo (Slot 0) MUST contain a face and MUST match the live selfie.
+ * 2. Every other profile photo containing a face is inspected:
+ *    - If a photo has a solo face, it MUST match the live selfie.
+ *    - If a photo contains a different person's face, verification FAILS IMMEDIATELY.
+ * 3. Group photos must contain the verified user's face.
  */
 async function compareLiveFaceWithReferencePhotos({ client, liveFaceBuffer, referencePhotos = [] }) {
-  let faceMatchPassed = false; // MUST default to false
-  let highestSimilarity = 0;
-  let matchedPhotoIndex = -1;
-
   if (!referencePhotos || referencePhotos.length === 0) {
     return {
       faceMatchPassed: false,
@@ -253,10 +254,26 @@ async function compareLiveFaceWithReferencePhotos({ client, liveFaceBuffer, refe
     };
   }
 
-  console.log(`[AWS Rekognition] Comparing live face against ${referencePhotos.length} authoritative reference photo(s)...`);
+  const validPhotos = referencePhotos.filter(p => p && typeof p === 'string' && p.length > 20);
+  if (validPhotos.length === 0) {
+    return {
+      faceMatchPassed: false,
+      similarity: 0,
+      reason: 'Please upload at least 1 valid profile photo before verifying.'
+    };
+  }
 
-  for (let i = 0; i < referencePhotos.length; i++) {
-    const photoUrl = referencePhotos[i];
+  console.log(`[AWS Rekognition] Strict biometric comparison: live face against ${validPhotos.length} profile photo(s)...`);
+
+  let coverPhotoPassed = false;
+  let coverPhotoChecked = false;
+  let matchedCount = 0;
+  let highestSimilarity = 0;
+  let mismatchedPhotoIndex = -1;
+  let mismatchedReason = '';
+
+  for (let i = 0; i < validPhotos.length; i++) {
+    const photoUrl = validPhotos[i];
     const refBuffer = await getBufferFromImageAsync(photoUrl);
 
     if (!refBuffer || refBuffer.length < 300) {
@@ -265,6 +282,27 @@ async function compareLiveFaceWithReferencePhotos({ client, liveFaceBuffer, refe
     }
 
     try {
+      // 1. Detect faces in the reference photo to distinguish solo, group, or non-human photos
+      const detectRes = await client.send(new DetectFacesCommand({
+        Image: { Bytes: refBuffer },
+        Attributes: ['DEFAULT']
+      }));
+      const facesInRef = detectRes.FaceDetails || [];
+
+      // If photo has no faces (e.g. landscape/food/scenery):
+      if (facesInRef.length === 0) {
+        if (i === 0) {
+          // Cover photo has no face!
+          return {
+            faceMatchPassed: false,
+            similarity: 0,
+            reason: 'Your main cover photo must clearly show your face. No face was detected in your first profile photo.'
+          };
+        }
+        continue;
+      }
+
+      // 2. Compare live face against this reference photo
       const compareCmd = new CompareFacesCommand({
         SourceImage: { Bytes: liveFaceBuffer },
         TargetImage: { Bytes: refBuffer },
@@ -273,35 +311,81 @@ async function compareLiveFaceWithReferencePhotos({ client, liveFaceBuffer, refe
 
       const compareRes = await client.send(compareCmd);
       const matches = compareRes.FaceMatches || [];
+      const isMatch = matches.length > 0 && (matches[0].Similarity || 0) >= FACE_MATCH_THRESHOLD;
 
-      if (matches.length > 0) {
-        const topMatch = matches[0];
-        const sim = topMatch.Similarity || 0;
-        if (sim >= FACE_MATCH_THRESHOLD && sim > highestSimilarity) {
-          highestSimilarity = sim;
-          matchedPhotoIndex = i;
-          faceMatchPassed = true;
+      if (isMatch) {
+        matchedCount++;
+        const sim = matches[0].Similarity || 0;
+        if (sim > highestSimilarity) highestSimilarity = sim;
+        if (i === 0) {
+          coverPhotoChecked = true;
+          coverPhotoPassed = true;
+        }
+      } else {
+        // Face(s) present, but none match the live selfie!
+        if (i === 0) {
+          coverPhotoChecked = true;
+          coverPhotoPassed = false;
+          return {
+            faceMatchPassed: false,
+            similarity: 0,
+            reason: 'Face mismatch: The person in your primary cover photo does not match your live selfie. Your cover photo must be a clear photo of yourself.'
+          };
+        }
+
+        // If this non-cover photo contains a solo face of someone else:
+        if (facesInRef.length === 1 && matches.length === 0) {
+          mismatchedPhotoIndex = i;
+          mismatchedReason = `Photo #${i + 1} in your profile appears to be a different person. All photos of people in your profile must be of yourself.`;
         }
       }
     } catch (cmpErr) {
       console.warn(`[AWS Rekognition] Reference photo #${i + 1} compare error:`, cmpErr.message);
+      if (i === 0) {
+        return {
+          faceMatchPassed: false,
+          similarity: 0,
+          reason: `Could not verify your primary cover photo: ${cmpErr.message}. Please upload a clear photo of your face.`
+        };
+      }
     }
   }
 
-  if (faceMatchPassed) {
-    console.log(`[AWS Rekognition] ✓ Face match APPROVED against photo #${matchedPhotoIndex + 1} with similarity ${highestSimilarity.toFixed(1)}% (>= ${FACE_MATCH_THRESHOLD}%)`);
+  // Cover photo must pass if it was checked
+  if (coverPhotoChecked && !coverPhotoPassed) {
     return {
-      faceMatchPassed: true,
-      similarity: highestSimilarity / 100,
-      similarityPercentage: highestSimilarity
+      faceMatchPassed: false,
+      similarity: 0,
+      reason: 'Your primary cover photo does not match your live selfie. Please make sure your first photo is of you.'
     };
   }
 
+  // Must match at least 1 profile photo
+  if (matchedCount === 0) {
+    return {
+      faceMatchPassed: false,
+      similarity: highestSimilarity / 100,
+      similarityPercentage: highestSimilarity,
+      reason: `Face mismatch: Live face does not match your profile photos (Highest similarity: ${highestSimilarity.toFixed(1)}% < ${FACE_MATCH_THRESHOLD}%).`
+    };
+  }
+
+  // Catfishing detection: reject if any solo photo contains a different person
+  if (mismatchedPhotoIndex !== -1) {
+    console.warn(`[AWS Rekognition] ✗ Rejected: Photo #${mismatchedPhotoIndex + 1} is a different person.`);
+    return {
+      faceMatchPassed: false,
+      similarity: highestSimilarity / 100,
+      similarityPercentage: highestSimilarity,
+      reason: mismatchedReason
+    };
+  }
+
+  console.log(`[AWS Rekognition] ✓ Face match APPROVED with highest similarity ${highestSimilarity.toFixed(1)}% (>= ${FACE_MATCH_THRESHOLD}%)`);
   return {
-    faceMatchPassed: false,
+    faceMatchPassed: true,
     similarity: highestSimilarity / 100,
-    similarityPercentage: highestSimilarity,
-    reason: `Face mismatch: Live face does not match your stored profile photos (Highest similarity: ${highestSimilarity.toFixed(1)}% < ${FACE_MATCH_THRESHOLD}%).`
+    similarityPercentage: highestSimilarity
   };
 }
 

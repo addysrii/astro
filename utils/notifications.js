@@ -6,8 +6,17 @@ const setSocketIO = (io) => {
   ioInstance = io;
 };
 
-const createNotification = async ({ recipient, sender, type, title, body, data = {} }) => {
+const createNotification = async ({ recipient, sender, type, title, body, message, data = {} }) => {
   try {
+    let sanitizedBody = body || message || '';
+    if (typeof sanitizedBody === 'string' && sanitizedBody.includes('e2ee:v1:')) {
+      if (sanitizedBody.startsWith('Replied to story:') || (title && title.includes('replied to your story'))) {
+        sanitizedBody = 'Replied to your story';
+      } else {
+        sanitizedBody = 'Sent you a secure encrypted message';
+      }
+    }
+
     // 1. If this is a message notification from the same sender, delete/consolidate previous ones so only the newest notification exists
     if (type === 'message' && sender && recipient) {
       await Notification.deleteMany({
@@ -23,7 +32,7 @@ const createNotification = async ({ recipient, sender, type, title, body, data =
       sender,
       type,
       title,
-      body
+      body: sanitizedBody
     });
 
     // 2. Emit real-time notification via Socket.io to recipient room immediately
@@ -65,7 +74,7 @@ const createNotification = async ({ recipient, sender, type, title, body, data =
           to: user.pushToken,
           sound: 'default',
           title,
-          body,
+          body: sanitizedBody,
           priority: 'high',
           channelId: targetChannel,
           categoryId: targetChannel,

@@ -133,10 +133,97 @@ function generateDateIdeas(user1, user2, location = 'City') {
   };
 }
 
+/**
+ * Live LLM Cosmic Wingman Generator (Miss Minutes-style)
+ */
+async function generateLlmWingman({ currentUser, targetUser, mode = 'icebreakers', lastMessages = [] }) {
+  const apiKey = process.env.OPENAI_API_KEY || process.env.GROK_API_KEY || process.env.XAI_API_KEY;
+  const isGrok = Boolean(process.env.GROK_API_KEY || process.env.XAI_API_KEY);
+
+  if (!apiKey) return null;
+
+  const currentName = currentUser?.name || 'You';
+  const targetName = targetUser?.name ? targetUser.name.split(' ')[0] : 'Match';
+  const targetZodiac = targetUser?.zodiacSign || targetUser?.sunSign || 'their stars';
+  const currentZodiac = currentUser?.zodiacSign || currentUser?.sunSign || 'the cosmos';
+  const targetBio = targetUser?.bio || '';
+  const targetInterests = Array.isArray(targetUser?.interests) ? targetUser.interests.join(', ') : '';
+
+  const recentHistory = (Array.isArray(lastMessages) ? lastMessages.slice(-4) : []).map(m => {
+    const who = (m.sender === 'me' || (m.from && String(m.from) === String(currentUser?._id))) ? currentName : targetName;
+    return `${who}: "${m.text || ''}"`;
+  }).join('\n');
+
+  const endpoint = isGrok
+    ? 'https://api.x.ai/v1/chat/completions'
+    : 'https://api.openai.com/v1/chat/completions';
+  const model = isGrok ? 'grok-beta' : (process.env.OPENAI_MODEL || 'gpt-4o-mini');
+
+  const systemPrompt = `You are Aura, an enchanting, witty, slightly cheeky Miss Minutes-style cosmic dating wingman from a luxury astrology dating app.
+Tone: Warm southern charm meets sleek editorial wit ("Hey y'all!", "For all time. Always.", "darling"). High status, playful, never cringey or cheesy. Use subtle luxury celestial symbols (✦, ✧, ✨, 🥂). Never use tacky yellow face emojis (no laughing face or winking emojis).
+
+User: ${currentName} (${currentZodiac})
+Match: ${targetName} (${targetZodiac}, bio: "${targetBio}", interests: "${targetInterests}")
+Recent conversation:
+${recentHistory || 'No messages exchanged yet.'}
+
+Output MUST be raw JSON:
+{
+  "suggestions": [
+    { "tone": "✨ Cosmic Chemistry", "text": "..." },
+    { "tone": "🥂 Smooth & Direct", "text": "..." },
+    { "tone": "✹ Playful Wit", "text": "..." }
+  ],
+  "vibeCheck": {
+    "catchphrase": "Hey y'all! ...",
+    "breakdown": "...",
+    "tip": "..."
+  },
+  "dateIdea": {
+    "title": "...",
+    "vibe": "...",
+    "suggestion": "...",
+    "opener": "..."
+  }
+}`;
+
+  const userPrompt = `Generate personalized ${mode} suggestions for ${currentName} talking to ${targetName}.`;
+
+  try {
+    const response = await fetch(endpoint, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'Authorization': `Bearer ${apiKey}`
+      },
+      body: JSON.stringify({
+        model,
+        messages: [
+          { role: 'system', content: systemPrompt },
+          { role: 'user', content: userPrompt }
+        ],
+        temperature: 0.75,
+        max_tokens: 650
+      })
+    });
+
+    if (response.ok) {
+      const data = await response.json();
+      let content = data.choices?.[0]?.message?.content || '';
+      content = content.replace(/```json/g, '').replace(/```/g, '').trim();
+      return JSON.parse(content);
+    }
+  } catch (err) {
+    console.warn('[AI Coach] LLM generation error:', err.message);
+  }
+  return null;
+}
+
 module.exports = {
   generateCoachedReplies,
   analyzeConversation,
   generateCompatibilityReport,
   detectFlags,
-  generateDateIdeas
+  generateDateIdeas,
+  generateLlmWingman
 };
