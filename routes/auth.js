@@ -447,7 +447,7 @@ router.post('/google', asyncHandler(async (req, res) => {
       email: userEmail,
       googleId: verifiedGoogleSub || undefined,
       emailVerified: true,
-      photos: photo ? [photo] : [],
+      photos: [],
     });
   } else {
     const subToSave = googleId || gData.sub;

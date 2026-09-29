@@ -115,15 +115,21 @@ router.put('/me', protect, asyncHandler(async (req, res) => {
       }
       updates.photos = validNewPhotos;
     } else {
-      const existingUser = await User.findById(req.user._id).select('photos');
-      const existingValidPhotos = [...new Set((existingUser?.photos || []).filter(isValidCloudPhoto))];
-      if (existingValidPhotos.length > 0) {
-        delete updates.photos;
-      } else {
-        delete updates.photos;
-      }
+      delete updates.photos;
     }
   }
+
+  // ── Strict Onboarding Guard: Require at least 3 valid photos ──────────────
+  if (updates.onboardingCompleted === true) {
+    const existingUserDoc = await User.findById(req.user._id).select('photos');
+    const effectivePhotos = updates.photos !== undefined ? updates.photos : (existingUserDoc?.photos || []);
+    const validPhotosCount = (effectivePhotos || []).filter(isValidCloudPhoto).length;
+    if (validPhotosCount < 3) {
+      res.status(400);
+      throw new Error('At least 3 valid profile photos are required to complete onboarding.');
+    }
+  }
+
   // ── Prompt sanitization & normalization ──────────────────────────────────
   if (Array.isArray(updates.prompts)) {
     updates.prompts = updates.prompts
