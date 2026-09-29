@@ -450,7 +450,7 @@ router.post('/google', asyncHandler(async (req, res) => {
       photos: [],
     });
   } else {
-    const subToSave = googleId || gData.sub;
+    const subToSave = verifiedGoogleSub || googleId;
     if (subToSave && !user.googleId) {
       user.googleId = subToSave;
       await user.save();
@@ -498,6 +498,9 @@ router.post('/apple', asyncHandler(async (req, res) => {
       emailVerified: true,
       photos: [],
     });
+  } else if (!user.appleId && verifiedSub) {
+    user.appleId = verifiedSub;
+    await user.save();
   }
 
   if (user.isBanned) {

@@ -69,6 +69,16 @@ io.on('connection', (socket) => {
 
 const path = require('path');
 
+// Instant health check & warmup ping endpoint
+app.get(['/api/health', '/health'], (req, res) => {
+  res.status(200).json({ status: 'ok', service: 'aura-backend', timestamp: Date.now() });
+});
+
+// Pre-warm Apple public keys in background on server start
+try {
+  fetch('https://appleid.apple.com/auth/keys').catch(() => {});
+} catch (_) {}
+
 // Routes
 app.use('/api/auth', require('./routes/auth'));
 app.use('/api/users', require('./routes/users'));
