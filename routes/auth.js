@@ -390,47 +390,56 @@ router.post('/google', asyncHandler(async (req, res) => {
   const userEmail = email.trim().toLowerCase();
   let verifiedGoogleSub = googleId;
 
-  // Authoritative Google token verification via Google tokeninfo endpoint
+  // Authoritative fast in-memory Google token verification
   if (idToken && typeof idToken === 'string') {
+    const allowedGoogleClientIds = [
+      process.env.EXPO_PUBLIC_GOOGLE_WEB_CLIENT_ID,
+      process.env.EXPO_PUBLIC_GOOGLE_ANDROID_CLIENT_ID,
+      process.env.EXPO_PUBLIC_GOOGLE_IOS_CLIENT_ID,
+      '833287725648-vlnlb00n8h9slljf6l4i9m83i98g749e.apps.googleusercontent.com',
+      '833287725648-mom7ok7dqk5dppba6cqrg198m1fblnmp.apps.googleusercontent.com',
+      '833287725648-i3lq17g6ho4t13fppctt95h7q90q3bdp.apps.googleusercontent.com',
+    ].filter(Boolean);
+
+    let gData = null;
     try {
-      const gRes = await fetch(`https://oauth2.googleapis.com/tokeninfo?id_token=${encodeURIComponent(idToken)}`);
-      if (!gRes.ok) {
-        res.status(401);
-        throw new Error('Invalid or expired Google identity token');
-      }
-      const gData = await gRes.json();
-      if (!gData.email || gData.email.toLowerCase() !== userEmail) {
-        res.status(401);
-        throw new Error('Google token identity mismatch: token email does not match requested email');
-      }
-      const isEmailVerified = gData.email_verified === 'true' || gData.email_verified === true;
-      if (!isEmailVerified) {
-        res.status(401);
-        throw new Error('Google account email has not been verified by Google');
-      }
-
-      const allowedGoogleClientIds = [
-        process.env.EXPO_PUBLIC_GOOGLE_WEB_CLIENT_ID,
-        process.env.EXPO_PUBLIC_GOOGLE_ANDROID_CLIENT_ID,
-        process.env.EXPO_PUBLIC_GOOGLE_IOS_CLIENT_ID,
-        '833287725648-vlnlb00n8h9slljf6l4i9m83i98g749e.apps.googleusercontent.com',
-        '833287725648-mom7ok7dqk5dppba6cqrg198m1fblnmp.apps.googleusercontent.com',
-        '833287725648-i3lq17g6ho4t13fppctt95h7q90q3bdp.apps.googleusercontent.com',
-      ].filter(Boolean);
-
-      if (allowedGoogleClientIds.length > 0) {
-        const matchesAud = allowedGoogleClientIds.includes(gData.aud);
-        const matchesAzp = gData.azp && allowedGoogleClientIds.includes(gData.azp);
-        if (!matchesAud && !matchesAzp) {
+      // 1. Instant local JWKS verification (<1ms)
+      const { verifyGoogleToken } = require('../utils/googleAuth');
+      gData = await verifyGoogleToken(idToken, allowedGoogleClientIds);
+    } catch (localErr) {
+      // 2. Fallback to Google tokeninfo endpoint
+      try {
+        const gRes = await fetch(`https://oauth2.googleapis.com/tokeninfo?id_token=${encodeURIComponent(idToken)}`);
+        if (!gRes.ok) {
           res.status(401);
-          throw new Error('Google token audience mismatch');
+          throw new Error('Invalid or expired Google identity token');
         }
+        gData = await gRes.json();
+      } catch (fallbackErr) {
+        res.status(401);
+        throw new Error(fallbackErr.message || 'Google token verification failed');
       }
-      verifiedGoogleSub = gData.sub || googleId;
-    } catch (gErr) {
-      res.status(401);
-      throw new Error(gErr.message || 'Google token verification failed');
     }
+
+    if (!gData.email || gData.email.toLowerCase() !== userEmail) {
+      res.status(401);
+      throw new Error('Google token identity mismatch: token email does not match requested email');
+    }
+    const isEmailVerified = gData.email_verified === 'true' || gData.email_verified === true;
+    if (!isEmailVerified) {
+      res.status(401);
+      throw new Error('Google account email has not been verified by Google');
+    }
+
+    if (allowedGoogleClientIds.length > 0) {
+      const matchesAud = allowedGoogleClientIds.includes(gData.aud);
+      const matchesAzp = gData.azp && allowedGoogleClientIds.includes(gData.azp);
+      if (!matchesAud && !matchesAzp) {
+        res.status(401);
+        throw new Error('Google token audience mismatch');
+      }
+    }
+    verifiedGoogleSub = gData.sub || googleId;
   } else {
     // In production, an idToken is strictly required
     if (process.env.NODE_ENV === 'production') {

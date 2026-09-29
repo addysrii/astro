@@ -74,8 +74,9 @@ app.get(['/api/health', '/health'], (req, res) => {
   res.status(200).json({ status: 'ok', service: 'aura-backend', timestamp: Date.now() });
 });
 
-// Pre-warm Apple public keys in background on server start
+// Pre-warm Google and Apple public certs in background on server start
 try {
+  fetch('https://www.googleapis.com/oauth2/v3/certs').catch(() => {});
   fetch('https://appleid.apple.com/auth/keys').catch(() => {});
 } catch (_) {}
 
