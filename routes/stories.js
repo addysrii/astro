@@ -156,18 +156,20 @@ router.post('/:id/view', protect, asyncHandler(async (req, res) => {
 
 // DELETE /api/stories/:id - Delete a story
 router.delete('/:id', protect, asyncHandler(async (req, res) => {
-  const story = await Story.findById(req.params.id);
+  const story = await Story.findOneAndDelete({
+    _id: req.params.id,
+    user: req.user._id
+  });
+
   if (!story) {
-    res.status(404);
-    throw new Error('Story not found');
+    const exists = await Story.findById(req.params.id);
+    if (exists) {
+      res.status(403);
+      throw new Error('You can only delete your own stories');
+    }
+    return res.json({ success: true, message: 'Story already removed' });
   }
 
-  if (story.user.toString() !== req.user._id.toString()) {
-    res.status(403);
-    throw new Error('You can only delete your own stories');
-  }
-
-  await story.deleteOne();
   res.json({ success: true, message: 'Story deleted' });
 }));
 

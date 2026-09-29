@@ -264,6 +264,38 @@ router.post('/wingman-generate', protect, asyncHandler(async (req, res) => {
   res.json({ success: Boolean(result), data: result });
 }));
 
+// POST /api/messages/bio-polish - AI Profile Doctor Bio Polish
+router.post('/bio-polish', protect, asyncHandler(async (req, res) => {
+  const { currentBio = '', interests = [] } = req.body;
+  const { generateBioPolish } = require('../services/aiCoachService');
+  const result = await generateBioPolish({
+    currentUser: req.user,
+    currentBio,
+    interests: interests.length ? interests : (req.user.interests || [])
+  });
+  res.json({ success: Boolean(result), data: result });
+}));
+
+// POST /api/messages/miss-minutes-chat - Interactive Conversational Miss Minutes
+router.post('/miss-minutes-chat', protect, asyncHandler(async (req, res) => {
+  const { candidateUserId, candidateData, question, history = [] } = req.body;
+  const { chatWithMissMinutes } = require('../services/aiCoachService');
+  let targetUser = candidateData;
+  if (candidateUserId && (!targetUser || !targetUser.name)) {
+    const fetched = await User.findById(candidateUserId);
+    if (fetched) {
+      targetUser = { ...fetched.toObject(), ...targetUser };
+    }
+  }
+  const result = await chatWithMissMinutes({
+    currentUser: req.user,
+    candidateUser: targetUser,
+    question,
+    history
+  });
+  res.json({ success: Boolean(result), data: result });
+}));
+
 // Edit a message — PUT /api/messages/:id
 router.put('/:id', protect, asyncHandler(async (req, res) => {
   const { text } = req.body;
