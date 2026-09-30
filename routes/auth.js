@@ -51,8 +51,10 @@ if (msg91AuthKey && msg91TemplateId) {
 // HSPSMS Configuration
 const hspsmsUsername = process.env.HSPSMS_USERNAME;
 const hspsmsApiKey = process.env.HSPSMS_API_KEY;
-const hspsmsSenderName = process.env.HSPSMS_SENDER_NAME || 'AURADM';
+const hspsmsSenderName = process.env.HSPSMS_SENDER_NAME || 'XELERP';
 const hspsmsSmsType = process.env.HSPSMS_SMS_TYPE || 'TRANS';
+const hspsmsTemplateId = process.env.HSPSMS_TEMPLATE_ID || process.env.DLT_TE_ID || '';
+const hspsmsPeid = process.env.HSPSMS_PEID || process.env.DLT_PE_ID || '';
 
 if (hspsmsUsername && hspsmsApiKey) {
   console.log('[SMS Service] HSPSMS initialized successfully.');
@@ -588,17 +590,31 @@ router.post('/send-otp', otpSendLimiter, asyncHandler(async (req, res) => {
 
   // Background SMS dispatch
   (async () => {
+    const otpMessage = `OTP ${otp} for login password change`;
+
     if (smsProvider === 'hspsms' && hspsmsUsername && hspsmsApiKey) {
       try {
-        const mobileNumber = cleanPhone.replace('+', '');
-        const message = encodeURIComponent(`${otp} is the OTP for Auradating. Please do not share this OTP with anyone. This SMS has been sent from GuestRAR`);
-        const hspsmsUrl = `http://sms.hspsms.com/sendSMS?username=${encodeURIComponent(hspsmsUsername)}&message=${message}&sendername=${encodeURIComponent(hspsmsSenderName)}&smstype=${hspsmsSmsType}&numbers=${mobileNumber}&apikey=${hspsmsApiKey}`;
+        // Strip country code (+91 / 91) to pass clean 10-digit Indian mobile number to HSPSMS
+        const rawDigits = cleanPhone.replace(/\D/g, '');
+        const mobileNumber = (rawDigits.length === 12 && rawDigits.startsWith('91')) ? rawDigits.slice(2) : rawDigits;
+        const message = encodeURIComponent(otpMessage);
+
+        let hspsmsUrl = `http://sms.hspsms.com/sendSMS?username=${encodeURIComponent(hspsmsUsername)}&message=${message}&sendername=${encodeURIComponent(hspsmsSenderName)}&smstype=${hspsmsSmsType}&numbers=${mobileNumber}&apikey=${hspsmsApiKey}&service=1`;
+        if (hspsmsTemplateId) {
+          hspsmsUrl += `&templateid=${encodeURIComponent(hspsmsTemplateId)}`;
+        }
+        if (hspsmsPeid) {
+          hspsmsUrl += `&peid=${encodeURIComponent(hspsmsPeid)}`;
+        }
 
         const response = await fetch(hspsmsUrl);
         const responseText = await response.text();
+        console.log(`[SMS Service] HSPSMS response for ${mobileNumber}:`, responseText);
 
         if (responseText && (responseText.toLowerCase().includes('error') || responseText.toLowerCase().includes('invalid'))) {
-          console.error(`[SMS Service] HSPSMS dispatch error`);
+          console.error(`[SMS Service] HSPSMS dispatch error: ${responseText}`);
+        } else {
+          console.log(`[SMS Service] HSPSMS SMS dispatched successfully to ${mobileNumber}`);
         }
       } catch (smsError) {
         console.error('[SMS Service] HSPSMS sending failed:', smsError.message);
@@ -617,19 +633,23 @@ router.post('/send-otp', otpSendLimiter, asyncHandler(async (req, res) => {
           headers: { 'authkey': msg91AuthKey, 'Content-Type': 'application/json' },
           body: JSON.stringify(payload)
         });
+        console.log(`[SMS Service] MSG91 SMS dispatched to ${mobileNumber}`);
       } catch (smsError) {
         console.error('[SMS Service] MSG91 sending failed:', smsError.message);
       }
     } else if (smsProvider === 'twilio' && twilioClient) {
       try {
         await twilioClient.messages.create({
-          body: `✨ Aura: Your verification code is ${otp}. Valid for 5 minutes.`,
+          body: otpMessage,
           from: twilioPhoneNumber,
           to: cleanPhone
         });
+        console.log(`[SMS Service] Twilio SMS dispatched to ${cleanPhone}`);
       } catch (smsError) {
         console.error('[SMS Service] Twilio sending failed:', smsError.message);
       }
+    } else {
+      console.log(`[SMS Service] [DEV / MOCK] Message to ${cleanPhone}: "${otpMessage}"`);
     }
   })();
 
