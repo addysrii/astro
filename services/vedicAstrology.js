@@ -110,11 +110,12 @@ async function calculateVedicBirthChart(userData) {
   );
   const effectiveBirthTime = hasExactBirthTime ? birthTime : '12:00 PM';
 
-  // 1. Resolve birthplace coordinates and timezone
-  const location = await resolveLocation(birthCity);
-
-  // 2. Parse Local DateTime
+  // 1. Parse Local DateTime
   const parsed = parseDateTime(dob, effectiveBirthTime);
+  const approxBirthDate = new Date(Date.UTC(parsed.year, parsed.month - 1, parsed.day, parsed.hour, parsed.minute, 0));
+
+  // 2. Resolve birthplace coordinates and exact historical timezone offset for that date
+  const location = await resolveLocation(birthCity, approxBirthDate);
 
   // 3. Convert to exact UTC instant
   const utcDate = createUtcDate(parsed, location.tzOffsetMinutes);
@@ -139,7 +140,11 @@ async function calculateVedicBirthChart(userData) {
   let lagnaSiderealNorm = null;
   let lagnaStr = null;
   let lagnaDegree = null;
+  let lagnaDegreeFormatted = null;
   let lagnaIndex = null;
+  let lagnaNakshatra = null;
+  let lagnaNakshatraPada = null;
+  let lagnaLord = null;
 
   if (hasExactBirthTime) {
     const gast = Astronomy.SiderealTime(astronomyTime) * 15.0; // degrees
@@ -159,8 +164,19 @@ async function calculateVedicBirthChart(userData) {
     lagnaSiderealNorm = ((lagnaSidereal % 360) + 360) % 360;
 
     lagnaIndex = Math.floor(lagnaSiderealNorm / 30);
-    lagnaDegree = Math.round((lagnaSiderealNorm % 30) * 100) / 100;
+    const degWithinSign = lagnaSiderealNorm % 30;
+    lagnaDegree = Math.round(degWithinSign * 100) / 100;
+    const lagnaDegInt = Math.floor(degWithinSign);
+    const lagnaMinInt = Math.floor((degWithinSign % 1) * 60);
+    lagnaDegreeFormatted = `${lagnaDegInt}° ${lagnaMinInt < 10 ? '0' : ''}${lagnaMinInt}'`;
+
+    const lagnaNakIdx = Math.floor(lagnaSiderealNorm / (360 / 27)) % 27;
+    const lagnaNakRem = lagnaSiderealNorm % (360 / 27);
+    lagnaNakshatra = NAKSHATRAS[lagnaNakIdx];
+    lagnaNakshatraPada = Math.floor(lagnaNakRem / ((360 / 27) / 4)) + 1;
+
     const lagnaMeta = RASHIS[lagnaIndex] || RASHIS[0];
+    lagnaLord = lagnaMeta.swami;
     lagnaStr = `${lagnaMeta.name} (${lagnaMeta.english})`;
   }
 
@@ -196,6 +212,9 @@ async function calculateVedicBirthChart(userData) {
     { key: 'Jupiter', name: 'Guru', code: 'Ju', body: Astronomy.Body.Jupiter },
     { key: 'Venus', name: 'Shukra', code: 'Ve', body: Astronomy.Body.Venus },
     { key: 'Saturn', name: 'Shani', code: 'Sa', body: Astronomy.Body.Saturn },
+    { key: 'Uranus', name: 'Prajapati', code: 'Ur', body: Astronomy.Body.Uranus },
+    { key: 'Neptune', name: 'Varuna', code: 'Ne', body: Astronomy.Body.Neptune },
+    { key: 'Pluto', name: 'Yama', code: 'Pl', body: Astronomy.Body.Pluto },
   ];
 
   const planets = planetaryBodies.map(p => {
@@ -381,9 +400,15 @@ async function calculateVedicBirthChart(userData) {
     nakshatra: nakshatraName,
     nakshatraIndex,
     nakshatraPada,
+    hasExactBirthTime,
+    chartType: hasExactBirthTime ? 'LAGNA_D1' : 'SURYA_CHART',
     lagna: lagnaStr,
     lagnaIndex,
     lagnaDegree,
+    lagnaDegreeFormatted,
+    lagnaNakshatra,
+    lagnaNakshatraPada,
+    lagnaLord,
     rashiSwami: chandraMeta.swami,
     tattva: chandraMeta.tattva,
     symbol: chandraMeta.symbol,

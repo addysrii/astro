@@ -1,35 +1,128 @@
 // Location Service: Resolves birthplace string into latitude, longitude, and IANA timezone name.
 
+/**
+ * Computes exact historical timezone offset in minutes for any IANA timezone identifier and date.
+ * (e.g. Asia/Kolkata -> +330, America/Los_Angeles in PDT -> -420, PST -> -480)
+ */
+function getHistoricalTimezoneOffsetMinutes(ianaTimezone, date) {
+  try {
+    const targetDate = date instanceof Date && !isNaN(date.getTime()) ? date : new Date(date || Date.now());
+    const formatter = new Intl.DateTimeFormat('en-US', {
+      timeZone: ianaTimezone || 'Asia/Kolkata',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+      hour12: false
+    });
+    const parts = formatter.formatToParts(targetDate);
+    const p = {};
+    for (const part of parts) {
+      p[part.type] = part.value;
+    }
+    const asInTz = new Date(Date.UTC(+p.year, +p.month - 1, +p.day, +p.hour === 24 ? 0 : +p.hour, +p.minute, +p.second));
+    return Math.round((asInTz.getTime() - targetDate.getTime()) / 60000);
+  } catch (err) {
+    return 330; // fallback to Indian Standard Time (IST)
+  }
+}
+
 const LOCATION_DATABASE = {
-  'new delhi': { name: 'New Delhi, India', lat: 28.6139, lon: 77.2090, timezone: 'Asia/Kolkata', tzOffsetMinutes: 330 },
-  'delhi': { name: 'Delhi, India', lat: 28.7041, lon: 77.1025, timezone: 'Asia/Kolkata', tzOffsetMinutes: 330 },
-  'mumbai': { name: 'Mumbai, India', lat: 19.0760, lon: 72.8777, timezone: 'Asia/Kolkata', tzOffsetMinutes: 330 },
-  'pune': { name: 'Pune, India', lat: 18.5204, lon: 73.8567, timezone: 'Asia/Kolkata', tzOffsetMinutes: 330 },
-  'bengaluru': { name: 'Bengaluru, India', lat: 12.9716, lon: 77.5946, timezone: 'Asia/Kolkata', tzOffsetMinutes: 330 },
-  'bangalore': { name: 'Bangalore, India', lat: 12.9716, lon: 77.5946, timezone: 'Asia/Kolkata', tzOffsetMinutes: 330 },
-  'kolkata': { name: 'Kolkata, India', lat: 22.5726, lon: 88.3639, timezone: 'Asia/Kolkata', tzOffsetMinutes: 330 },
-  'chennai': { name: 'Chennai, India', lat: 13.0827, lon: 80.2707, timezone: 'Asia/Kolkata', tzOffsetMinutes: 330 },
-  'hyderabad': { name: 'Hyderabad, India', lat: 17.3850, lon: 78.4867, timezone: 'Asia/Kolkata', tzOffsetMinutes: 330 },
-  'ahmedabad': { name: 'Ahmedabad, India', lat: 23.0225, lon: 72.5714, timezone: 'Asia/Kolkata', tzOffsetMinutes: 330 },
-  'jaipur': { name: 'Jaipur, India', lat: 26.9124, lon: 75.7873, timezone: 'Asia/Kolkata', tzOffsetMinutes: 330 },
-  'lucknow': { name: 'Lucknow, India', lat: 26.8467, lon: 80.9462, timezone: 'Asia/Kolkata', tzOffsetMinutes: 330 },
-  'chandigarh': { name: 'Chandigarh, India', lat: 30.7333, lon: 76.7794, timezone: 'Asia/Kolkata', tzOffsetMinutes: 330 },
-  'london': { name: 'London, UK', lat: 51.5074, lon: -0.1278, timezone: 'Europe/London', tzOffsetMinutes: 0 },
-  'new york': { name: 'New York, USA', lat: 40.7128, lon: -74.0060, timezone: 'America/New_York', tzOffsetMinutes: -300 },
-  'san francisco': { name: 'San Francisco, USA', lat: 37.7749, lon: -122.4194, timezone: 'America/Los_Angeles', tzOffsetMinutes: -480 },
-  'dubai': { name: 'Dubai, UAE', lat: 25.2048, lon: 55.2708, timezone: 'Asia/Dubai', tzOffsetMinutes: 240 },
-  'singapore': { name: 'Singapore', lat: 1.3521, lon: 103.8198, timezone: 'Asia/Singapore', tzOffsetMinutes: 480 }
+  // Major Indian Metros & Cities
+  'new delhi': { name: 'New Delhi, India', lat: 28.6139, lon: 77.2090, timezone: 'Asia/Kolkata' },
+  'delhi': { name: 'Delhi, India', lat: 28.7041, lon: 77.1025, timezone: 'Asia/Kolkata' },
+  'noida': { name: 'Noida, India', lat: 28.5355, lon: 77.3910, timezone: 'Asia/Kolkata' },
+  'gurgaon': { name: 'Gurgaon, India', lat: 28.4595, lon: 77.0266, timezone: 'Asia/Kolkata' },
+  'gurugram': { name: 'Gurugram, India', lat: 28.4595, lon: 77.0266, timezone: 'Asia/Kolkata' },
+  'mumbai': { name: 'Mumbai, India', lat: 19.0760, lon: 72.8777, timezone: 'Asia/Kolkata' },
+  'navi mumbai': { name: 'Navi Mumbai, India', lat: 19.0330, lon: 73.0297, timezone: 'Asia/Kolkata' },
+  'thane': { name: 'Thane, India', lat: 19.2183, lon: 72.9781, timezone: 'Asia/Kolkata' },
+  'pune': { name: 'Pune, India', lat: 18.5204, lon: 73.8567, timezone: 'Asia/Kolkata' },
+  'bengaluru': { name: 'Bengaluru, India', lat: 12.9716, lon: 77.5946, timezone: 'Asia/Kolkata' },
+  'bangalore': { name: 'Bangalore, India', lat: 12.9716, lon: 77.5946, timezone: 'Asia/Kolkata' },
+  'kolkata': { name: 'Kolkata, India', lat: 22.5726, lon: 88.3639, timezone: 'Asia/Kolkata' },
+  'chennai': { name: 'Chennai, India', lat: 13.0827, lon: 80.2707, timezone: 'Asia/Kolkata' },
+  'hyderabad': { name: 'Hyderabad, India', lat: 17.3850, lon: 78.4867, timezone: 'Asia/Kolkata' },
+  'ahmedabad': { name: 'Ahmedabad, India', lat: 23.0225, lon: 72.5714, timezone: 'Asia/Kolkata' },
+  'surat': { name: 'Surat, India', lat: 21.1702, lon: 72.8311, timezone: 'Asia/Kolkata' },
+  'vadodara': { name: 'Vadodara, India', lat: 22.3072, lon: 73.1812, timezone: 'Asia/Kolkata' },
+  'jaipur': { name: 'Jaipur, India', lat: 26.9124, lon: 75.7873, timezone: 'Asia/Kolkata' },
+  'jodhpur': { name: 'Jodhpur, India', lat: 26.2389, lon: 73.0243, timezone: 'Asia/Kolkata' },
+  'udaipur': { name: 'Udaipur, India', lat: 24.5854, lon: 73.7125, timezone: 'Asia/Kolkata' },
+  'lucknow': { name: 'Lucknow, India', lat: 26.8467, lon: 80.9462, timezone: 'Asia/Kolkata' },
+  'kanpur': { name: 'Kanpur, India', lat: 26.4499, lon: 80.3319, timezone: 'Asia/Kolkata' },
+  'varanasi': { name: 'Varanasi, India', lat: 25.3176, lon: 82.9739, timezone: 'Asia/Kolkata' },
+  'banaras': { name: 'Varanasi, India', lat: 25.3176, lon: 82.9739, timezone: 'Asia/Kolkata' },
+  'kashi': { name: 'Varanasi, India', lat: 25.3176, lon: 82.9739, timezone: 'Asia/Kolkata' },
+  'prayagraj': { name: 'Prayagraj, India', lat: 25.4358, lon: 81.8463, timezone: 'Asia/Kolkata' },
+  'allahabad': { name: 'Prayagraj, India', lat: 25.4358, lon: 81.8463, timezone: 'Asia/Kolkata' },
+  'agra': { name: 'Agra, India', lat: 27.1767, lon: 78.0081, timezone: 'Asia/Kolkata' },
+  'chandigarh': { name: 'Chandigarh, India', lat: 30.7333, lon: 76.7794, timezone: 'Asia/Kolkata' },
+  'ludhiana': { name: 'Ludhiana, India', lat: 30.9010, lon: 75.8573, timezone: 'Asia/Kolkata' },
+  'amritsar': { name: 'Amritsar, India', lat: 31.6340, lon: 74.8723, timezone: 'Asia/Kolkata' },
+  'indore': { name: 'Indore, India', lat: 22.7196, lon: 75.8577, timezone: 'Asia/Kolkata' },
+  'bhopal': { name: 'Bhopal, India', lat: 23.2599, lon: 77.4126, timezone: 'Asia/Kolkata' },
+  'gwalior': { name: 'Gwalior, India', lat: 26.2183, lon: 78.1828, timezone: 'Asia/Kolkata' },
+  'patna': { name: 'Patna, India', lat: 25.5941, lon: 85.1376, timezone: 'Asia/Kolkata' },
+  'ranchi': { name: 'Ranchi, India', lat: 23.3441, lon: 85.3096, timezone: 'Asia/Kolkata' },
+  'bhubaneswar': { name: 'Bhubaneswar, India', lat: 20.2961, lon: 85.8245, timezone: 'Asia/Kolkata' },
+  'cuttack': { name: 'Cuttack, India', lat: 20.4625, lon: 85.8830, timezone: 'Asia/Kolkata' },
+  'nagpur': { name: 'Nagpur, India', lat: 21.1458, lon: 79.0882, timezone: 'Asia/Kolkata' },
+  'nashik': { name: 'Nashik, India', lat: 19.9975, lon: 73.7898, timezone: 'Asia/Kolkata' },
+  'guwahati': { name: 'Guwahati, India', lat: 26.1445, lon: 91.7362, timezone: 'Asia/Kolkata' },
+  'dehradun': { name: 'Dehradun, India', lat: 30.3165, lon: 78.0322, timezone: 'Asia/Kolkata' },
+  'haridwar': { name: 'Haridwar, India', lat: 29.9457, lon: 78.1642, timezone: 'Asia/Kolkata' },
+  'rishikesh': { name: 'Rishikesh, India', lat: 30.0869, lon: 78.2676, timezone: 'Asia/Kolkata' },
+  'shimla': { name: 'Shimla, India', lat: 31.1048, lon: 77.1734, timezone: 'Asia/Kolkata' },
+  'jammu': { name: 'Jammu, India', lat: 32.7266, lon: 74.8570, timezone: 'Asia/Kolkata' },
+  'srinagar': { name: 'Srinagar, India', lat: 34.0837, lon: 74.7973, timezone: 'Asia/Kolkata' },
+  'kochi': { name: 'Kochi, India', lat: 9.9312, lon: 76.2673, timezone: 'Asia/Kolkata' },
+  'thiruvananthapuram': { name: 'Thiruvananthapuram, India', lat: 8.5241, lon: 76.9366, timezone: 'Asia/Kolkata' },
+  'trivandrum': { name: 'Thiruvananthapuram, India', lat: 8.5241, lon: 76.9366, timezone: 'Asia/Kolkata' },
+  'coimbatore': { name: 'Coimbatore, India', lat: 11.0168, lon: 76.9558, timezone: 'Asia/Kolkata' },
+  'madurai': { name: 'Madurai, India', lat: 9.9252, lon: 78.1198, timezone: 'Asia/Kolkata' },
+  'visakhapatnam': { name: 'Visakhapatnam, India', lat: 17.6868, lon: 83.2185, timezone: 'Asia/Kolkata' },
+  'vizag': { name: 'Visakhapatnam, India', lat: 17.6868, lon: 83.2185, timezone: 'Asia/Kolkata' },
+  'vijayawada': { name: 'Vijayawada, India', lat: 16.5062, lon: 80.6480, timezone: 'Asia/Kolkata' },
+  'raipur': { name: 'Raipur, India', lat: 21.2514, lon: 81.6296, timezone: 'Asia/Kolkata' },
+  'goa': { name: 'Goa, India', lat: 15.2993, lon: 74.1240, timezone: 'Asia/Kolkata' },
+  'panaji': { name: 'Panaji, Goa, India', lat: 15.4909, lon: 73.8278, timezone: 'Asia/Kolkata' },
+
+  // Global Hubs with dynamic IANA timezones
+  'london': { name: 'London, UK', lat: 51.5074, lon: -0.1278, timezone: 'Europe/London' },
+  'new york': { name: 'New York, USA', lat: 40.7128, lon: -74.0060, timezone: 'America/New_York' },
+  'san francisco': { name: 'San Francisco, USA', lat: 37.7749, lon: -122.4194, timezone: 'America/Los_Angeles' },
+  'los angeles': { name: 'Los Angeles, USA', lat: 34.0522, lon: -118.2437, timezone: 'America/Los_Angeles' },
+  'chicago': { name: 'Chicago, USA', lat: 41.8781, lon: -87.6298, timezone: 'America/Chicago' },
+  'houston': { name: 'Houston, USA', lat: 29.7604, lon: -95.3698, timezone: 'America/Chicago' },
+  'seattle': { name: 'Seattle, USA', lat: 47.6062, lon: -122.3321, timezone: 'America/Los_Angeles' },
+  'boston': { name: 'Boston, USA', lat: 42.3601, lon: -71.0589, timezone: 'America/New_York' },
+  'toronto': { name: 'Toronto, Canada', lat: 43.6532, lon: -79.3832, timezone: 'America/Toronto' },
+  'vancouver': { name: 'Vancouver, Canada', lat: 49.2827, lon: -123.1207, timezone: 'America/Vancouver' },
+  'dubai': { name: 'Dubai, UAE', lat: 25.2048, lon: 55.2708, timezone: 'Asia/Dubai' },
+  'abu dhabi': { name: 'Abu Dhabi, UAE', lat: 24.4539, lon: 54.3773, timezone: 'Asia/Dubai' },
+  'singapore': { name: 'Singapore', lat: 1.3521, lon: 103.8198, timezone: 'Asia/Singapore' },
+  'sydney': { name: 'Sydney, Australia', lat: -33.8688, lon: 151.2093, timezone: 'Australia/Sydney' },
+  'melbourne': { name: 'Melbourne, Australia', lat: -37.8136, lon: 144.9631, timezone: 'Australia/Melbourne' },
+  'paris': { name: 'Paris, France', lat: 48.8566, lon: 2.3522, timezone: 'Europe/Paris' },
+  'berlin': { name: 'Berlin, Germany', lat: 52.5200, lon: 13.4050, timezone: 'Europe/Berlin' },
+  'tokyo': { name: 'Tokyo, Japan', lat: 35.6762, lon: 139.6503, timezone: 'Asia/Tokyo' }
 };
 
 const dynamicCache = new Map();
 
 /**
- * Normalizes birthplace text into latitude, longitude, timezone, and UTC offset minutes
+ * Normalizes birthplace text into latitude, longitude, timezone, and precise historical UTC offset minutes
  */
-async function resolveLocation(cityInput) {
+async function resolveLocation(cityInput, birthDate = null) {
   const fallback = LOCATION_DATABASE['new delhi'];
   if (!cityInput || typeof cityInput !== 'string' || !cityInput.trim()) {
-    return fallback;
+    return {
+      ...fallback,
+      tzOffsetMinutes: getHistoricalTimezoneOffsetMinutes(fallback.timezone, birthDate)
+    };
   }
 
   const clean = cityInput.trim().toLowerCase();
@@ -37,13 +130,20 @@ async function resolveLocation(cityInput) {
   // 1. Direct offline lookup match
   for (const [key, loc] of Object.entries(LOCATION_DATABASE)) {
     if (clean.includes(key)) {
-      return loc;
+      return {
+        ...loc,
+        tzOffsetMinutes: getHistoricalTimezoneOffsetMinutes(loc.timezone, birthDate)
+      };
     }
   }
 
   // 2. Dynamic cache lookup
   if (dynamicCache.has(clean)) {
-    return dynamicCache.get(clean);
+    const cached = dynamicCache.get(clean);
+    return {
+      ...cached,
+      tzOffsetMinutes: getHistoricalTimezoneOffsetMinutes(cached.timezone, birthDate)
+    };
   }
 
   // 3. Online Geocoding fallback via OpenStreetMap Nominatim
@@ -56,17 +156,19 @@ async function resolveLocation(cityInput) {
         const item = data[0];
         const lat = parseFloat(item.lat);
         const lon = parseFloat(item.lon);
-        // Default to Asia/Kolkata (IST +5:30) for India or calculate approximate timezone
         const isIndia = item.display_name?.toLowerCase().includes('india') || (lat > 6 && lat < 36 && lon > 68 && lon < 97);
+        const timezone = isIndia ? 'Asia/Kolkata' : 'UTC';
         const resolved = {
           name: item.display_name,
           lat,
           lon,
-          timezone: isIndia ? 'Asia/Kolkata' : 'UTC',
-          tzOffsetMinutes: isIndia ? 330 : 0
+          timezone
         };
         dynamicCache.set(clean, resolved);
-        return resolved;
+        return {
+          ...resolved,
+          tzOffsetMinutes: getHistoricalTimezoneOffsetMinutes(timezone, birthDate)
+        };
       }
     }
   } catch (err) {
@@ -79,11 +181,12 @@ async function resolveLocation(cityInput) {
     lat: 28.6139,
     lon: 77.2090,
     timezone: 'Asia/Kolkata',
-    tzOffsetMinutes: 330
+    tzOffsetMinutes: getHistoricalTimezoneOffsetMinutes('Asia/Kolkata', birthDate)
   };
 }
 
 module.exports = {
   resolveLocation,
+  getHistoricalTimezoneOffsetMinutes,
   LOCATION_DATABASE
 };

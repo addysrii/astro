@@ -285,7 +285,7 @@ router.get('/recommendations', protect, asyncHandler(async (req, res) => {
   }
 
   let candidates = await User.find(query)
-    .select('name dob gender photos photo bio zodiacSign location prompts interests height sexualOrientation interestedIn isVerified score vedicChart latitude longitude')
+    .select('name dob birthTime birthCity gender photos photo bio zodiacSign moonSign mulank bhagyank location prompts interests height sexualOrientation interestedIn isVerified score vedicChart latitude longitude')
     .limit(60)
     .lean();
 

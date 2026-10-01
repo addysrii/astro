@@ -770,7 +770,7 @@ router.post('/ai-vedic-chart', protect, asyncHandler(async (req, res) => {
   const birthHash = `${dobStr}_${birthTime}_${birthCity}`.toLowerCase().replace(/[^a-z0-9]/g, '');
 
   // 1. Check if user already has a cached chart matching their exact birth details and containing calculated planets
-  if (req.user.vedicChart && req.user.vedicChart.birthHash === birthHash && Array.isArray(req.user.vedicChart.planets) && req.user.vedicChart.planets.length > 0) {
+  if (req.user.vedicChart && req.user.vedicChart.birthHash === birthHash && Array.isArray(req.user.vedicChart.planets) && req.user.vedicChart.planets.length >= 12) {
     return res.json({ success: true, chart: req.user.vedicChart, cached: true });
   }
 
