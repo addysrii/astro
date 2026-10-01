@@ -304,6 +304,73 @@ async function calculateVedicBirthChart(userData) {
     house: ketuHouse
   });
 
+  // 12. Mangal Dosha (Kuja Dosha) Analysis
+  const marsPlanet = planets.find(p => p.name === 'Mars');
+  const marsHouse = marsPlanet ? marsPlanet.house : 1;
+  const isManglikHouse = [1, 4, 7, 8, 12].includes(marsHouse);
+  const mangalDosha = {
+    hasDosha: isManglikHouse,
+    house: marsHouse,
+    status: isManglikHouse ? 'Manglik (Kuja Dosha)' : 'Non-Manglik',
+    description: isManglikHouse
+      ? `Mars in the ${marsHouse}th house indicates high drive and passion requiring mindful communication in partnerships.`
+      : `Mars is placed peacefully in House ${marsHouse}, indicating complete absence of Kuja (Mangal) Dosha.`
+  };
+
+  // 13. Vimshottari Mahadasha Calculation
+  const DASHA_LORDS = [
+    { lord: 'Ketu', years: 7 },
+    { lord: 'Venus', years: 20 },
+    { lord: 'Sun', years: 6 },
+    { lord: 'Moon', years: 10 },
+    { lord: 'Mars', years: 7 },
+    { lord: 'Rahu', years: 18 },
+    { lord: 'Jupiter', years: 16 },
+    { lord: 'Saturn', years: 19 },
+    { lord: 'Mercury', years: 17 }
+  ];
+  const birthDashaIndex = nakshatraIndex % 9;
+  const birthLord = DASHA_LORDS[birthDashaIndex];
+  const fractionElapsed = nakshatraRem / nakshatraSpan;
+  const remainingYears = birthLord.years * (1 - fractionElapsed);
+
+  const birthMs = utcDate.getTime();
+  const nowMs = Date.now();
+  const ageYears = Math.max(0, (nowMs - birthMs) / (1000 * 60 * 60 * 24 * 365.25));
+
+  let currentLord = birthLord.lord;
+  if (ageYears <= remainingYears) {
+    currentLord = birthLord.lord;
+  } else {
+    let runningYearsPassed = remainingYears;
+    let currIdx = (birthDashaIndex + 1) % 9;
+    for (let i = 0; i < 20; i++) {
+      const nextLord = DASHA_LORDS[currIdx];
+      if (runningYearsPassed + nextLord.years >= ageYears) {
+        currentLord = nextLord.lord;
+        break;
+      }
+      runningYearsPassed += nextLord.years;
+      currIdx = (currIdx + 1) % 9;
+    }
+  }
+
+  const dashaInfo = {
+    birthDasha: birthLord.lord,
+    birthBalanceYears: Math.round(remainingYears * 10) / 10,
+    currentMahadasha: currentLord
+  };
+
+  // 14. Elemental Balance (Tattva)
+  const elementBalance = { Fire: 0, Earth: 0, Air: 0, Water: 0 };
+  planets.forEach(p => {
+    const el = RASHIS[p.rashiIndex].tattva.toLowerCase();
+    if (el.includes('fire') || el.includes('agni')) elementBalance.Fire++;
+    else if (el.includes('earth') || el.includes('prithvi')) elementBalance.Earth++;
+    else if (el.includes('air') || el.includes('vayu')) elementBalance.Air++;
+    else if (el.includes('water') || el.includes('jala')) elementBalance.Water++;
+  });
+
   return {
     suryaRashi: suryaRashiStr,
     chandraRashi: chandraRashiStr,
@@ -322,6 +389,9 @@ async function calculateVedicBirthChart(userData) {
     symbol: chandraMeta.symbol,
     primaryZodiacSign: chandraMeta.english, // Preferred Janma Rashi for Indian Astrology
     planets,
+    mangalDosha,
+    dashaInfo,
+    elementBalance,
     // Debug & Calculation Metadata
     calculationMeta: {
       location,

@@ -114,6 +114,10 @@ Mulank: ${mulank}, Bhagyank: ${bhagyank}, Namank: ${namank}`;
     bhagyank,
     namank,
     planets: chart.planets,
+    mangalDosha: chart.mangalDosha,
+    dashaInfo: chart.dashaInfo,
+    elementBalance: chart.elementBalance,
+    calculationMeta: chart.calculationMeta,
     summaryText: llmResult?.summaryText ?? fallbackSummary
   };
 }
