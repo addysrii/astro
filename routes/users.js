@@ -84,16 +84,36 @@ router.put('/me', protect, asyncHandler(async (req, res) => {
     }
   }
 
-  if (updates.dob) {
-    updates.zodiacSign = getZodiacSign(updates.dob);
-    if (!updates.moonSign) {
-      const moonSigns = ['Cancer', 'Taurus', 'Gemini', 'Leo', 'Scorpio', 'Virgo', 'Libra', 'Sagittarius', 'Aries', 'Capricorn', 'Aquarius', 'Pisces'];
-      const dateVal = new Date(updates.dob).getDate();
-      updates.moonSign = moonSigns[dateVal % 12];
+  if (updates.dob || updates.birthCity || updates.birthTime) {
+    const existingUserDoc = await User.findById(req.user._id).select('dob birthCity birthTime location name zodiacSign moonSign vedicChart');
+    const effectiveDob = updates.dob || existingUserDoc?.dob;
+    const effectiveCity = updates.birthCity || existingUserDoc?.birthCity || updates.location || existingUserDoc?.location || 'New Delhi, India';
+    const effectiveTime = updates.birthTime || existingUserDoc?.birthTime || '12:00 PM';
+    const effectiveName = updates.name || existingUserDoc?.name || 'User';
+
+    if (effectiveDob) {
+      const { getZodiacSign } = require('../utils/astrology');
+      const { getMulank, getBhagyank } = require('../utils/numerology');
+      updates.zodiacSign = getZodiacSign(effectiveDob);
+      updates.mulank = getMulank(effectiveDob);
+      updates.bhagyank = getBhagyank(effectiveDob);
+
+      try {
+        const { calculateVedicBirthChart } = require('../services/vedicAstrology');
+        const chart = await calculateVedicBirthChart({
+          name: effectiveName,
+          dob: effectiveDob,
+          birthTime: effectiveTime,
+          birthCity: effectiveCity
+        });
+        if (chart) {
+          updates.vedicChart = chart;
+          updates.moonSign = chart.primaryZodiacSign || chart.chandraRashi;
+        }
+      } catch (chartErr) {
+        console.warn('[PUT /me] Authentic Vedic chart computation note:', chartErr.message);
+      }
     }
-    const { getMulank, getBhagyank } = require('../utils/numerology');
-    updates.mulank = getMulank(updates.dob);
-    updates.bhagyank = getBhagyank(updates.dob);
   }
 
   // ── Photo sanitization & deduplication ─────────────────────────────────────

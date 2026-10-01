@@ -22,6 +22,8 @@ const kundaliMatchSchema = new mongoose.Schema({
   astroNote: { type: String },
   badges: [{ type: String }],
   whyText: { type: String },
+  doshaInfo: { type: Object },
+  astronomicalDetails: { type: Object },
   calculatedBy: { type: String, default: 'GPT' },
   updatedAt: { type: Date, default: Date.now }
 });

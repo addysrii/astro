@@ -101,6 +101,7 @@ Mulank: ${mulank}, Bhagyank: ${bhagyank}, Namank: ${namank}`;
     moonLongitude: chart.moonLongitude,
     sunLongitude: chart.sunLongitude,
     nakshatra: chart.nakshatra,
+    nakshatraIndex: chart.nakshatraIndex,
     nakshatraPada: chart.nakshatraPada,
     lagna: chart.lagna,
     lagnaIndex: chart.lagnaIndex,
@@ -108,6 +109,7 @@ Mulank: ${mulank}, Bhagyank: ${bhagyank}, Namank: ${namank}`;
     rashiSwami: chart.rashiSwami,
     tattva: chart.tattva,
     symbol: chart.symbol,
+    primaryZodiacSign: chart.primaryZodiacSign || chart.chandraRashi,
     mulank,
     bhagyank,
     namank,
@@ -139,7 +141,10 @@ async function getAiKundaliMatch(user1, user2, options = {}) {
   });
 
   // 2. Local baseline Ashtakoot calculation (for reliable fallback)
-  const localMatch = calculateAshtakootMatch(chart1, chart2);
+  const localMatch = calculateAshtakootMatch(chart1, chart2, {
+    gender1: user1?.gender,
+    gender2: user2?.gender
+  });
 
   // 3. Numerology
   const mulank1 = getMulank(dob1);
@@ -214,6 +219,8 @@ Generate the personalized synastry insights and return JSON.`;
     maxGunas: 36,
     recommendation: finalRecommendation,
     breakdown: finalBreakdown,
+    doshaInfo: localMatch.doshaInfo,
+    astronomicalDetails: localMatch.astronomicalDetails,
     mulank1,
     mulank2,
     bhagyank1,
