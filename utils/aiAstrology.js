@@ -71,12 +71,13 @@ async function getAiVedicBirthChart(userData) {
   const namank = getNamank(safeData.name);
 
   // 3. Natural Language Interpretation via LLM
-  const systemPrompt = `You are an authentic Vedic Astrologer AI.
-Given the calculated astronomical Vedic birth chart placements, generate a warm, premium, 1-2 sentence astrological insight.
+  const systemPrompt = `You are an elite, perceptive Vedic Astrologer AI specializing in emotional psychology and romantic synastry.
+Given the calculated astronomical Vedic birth chart placements (Moon sign, Sun sign, Ascendant, and Nakshatra), generate an intimate, profound 2-3 sentence astrological insight focused specifically on the user's emotional personality, heart space, and how they love and connect in romantic relationships.
+Avoid generic clichés. Make it emotionally authentic, warm, and deeply illuminating.
 
 Respond ONLY with a JSON object:
 {
-  "summaryText": string (1-2 sentences summarizing their Vedic chart)
+  "summaryText": string (2-3 sentences illuminating their emotional heart and romantic devotion)
 }`;
 
   const userPrompt = `Vedic Birth Chart:
