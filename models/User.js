@@ -74,6 +74,7 @@ const userSchema = new mongoose.Schema({
   lastSuperLikeResetDate: { type: Date, default: Date.now },
   dailyRewindsCount: { type: Number, default: 0 },
   lastRewindResetDate: { type: Date, default: Date.now },
+  missHeartsQuestionsCount: { type: Number, default: 0 },
   notifMatches: { type: Boolean, default: true },
   notifMessages: { type: Boolean, default: true },
   notifNudges: { type: Boolean, default: true },
@@ -83,6 +84,8 @@ const userSchema = new mongoose.Schema({
   vedicChart: { type: mongoose.Schema.Types.Mixed },
   isPaused: { type: Boolean, default: false },
   pausedAt: { type: Date, default: null },
+  isIncognito: { type: Boolean, default: false },
+  boostUntil: { type: Date, default: null },
   isVerified: { type: Boolean, default: false },
   isBanned: { type: Boolean, default: false },
   verificationStatus: { type: String, enum: ['VERIFIED', 'FAILED', 'UNVERIFIED'], default: 'UNVERIFIED' },
@@ -153,6 +156,7 @@ const userSchema = new mongoose.Schema({
 
 userSchema.index({ gender: 1, isVerified: 1 });
 userSchema.index({ likes: 1 });
+userSchema.index({ passes: 1 });
 userSchema.index({ blockedUsers: 1 });
 
 const sanitizeUserObject = (doc, ret) => {

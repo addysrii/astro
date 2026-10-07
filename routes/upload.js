@@ -43,11 +43,12 @@ router.post('/media', protect, upload.single('file'), asyncHandler(async (req, r
 
   const folder = req.query.folder || 'aura-app/media';
   const isVideo = req.file.mimetype.startsWith('video/');
+  const isAudio = req.file.mimetype.startsWith('audio/');
   const isGif   = req.file.mimetype === 'image/gif';
 
   const uploadOptions = {
     folder,
-    resource_type: isVideo ? 'video' : 'image',
+    resource_type: (isVideo || isAudio) ? 'video' : 'image',
     // For videos: use async eager transformations to support videos of any size
     ...(isVideo && {
       eager: [
@@ -56,7 +57,7 @@ router.post('/media', protect, upload.single('file'), asyncHandler(async (req, r
       eager_async: true,
     }),
     // For images: auto quality, auto format (webp where supported)
-    ...(!isVideo && !isGif && {
+    ...(!isVideo && !isAudio && !isGif && {
       transformation: [
         { quality: 'auto' },
         { fetch_format: 'auto' },

@@ -1,13 +1,14 @@
 const TIER_LIMITS = {
   Free: {
     tierName: 'Basic',
-    dailySwipes: 20,
-    superLikesPerWeek: 3,
-    rewindsPerDay: 5,
+    dailySwipes: 10,
+    superLikesPerWeek: 1,
+    rewindsPerDay: 0,
     maxLikesRevealed: 5,
     hasIncognito: false,
     hasWeeklyBoost: false,
     hasAiCoach: false,
+    missHeartsQuestions: 5,
     hasVerifiedBadge: false,
     hasAstroScore: false,
     has36Guna: false,
@@ -20,7 +21,8 @@ const TIER_LIMITS = {
     maxLikesRevealed: 10,
     hasIncognito: false,
     hasWeeklyBoost: false,
-    hasAiCoach: false,
+    hasAiCoach: true,
+    missHeartsQuestions: Infinity,
     hasVerifiedBadge: false,
     hasAstroScore: true,
     has36Guna: true,
@@ -33,7 +35,8 @@ const TIER_LIMITS = {
     maxLikesRevealed: 15,
     hasIncognito: false,
     hasWeeklyBoost: false,
-    hasAiCoach: false,
+    hasAiCoach: true,
+    missHeartsQuestions: Infinity,
     hasVerifiedBadge: false,
     hasAstroScore: true,
     has36Guna: true,
@@ -46,7 +49,8 @@ const TIER_LIMITS = {
     maxLikesRevealed: 20,
     hasIncognito: true,
     hasWeeklyBoost: true,
-    hasAiCoach: false,
+    hasAiCoach: true,
+    missHeartsQuestions: Infinity,
     hasVerifiedBadge: true,
     hasAstroScore: true,
     has36Guna: true,
@@ -59,7 +63,8 @@ const TIER_LIMITS = {
     maxLikesRevealed: Infinity,
     hasIncognito: true,
     hasWeeklyBoost: true,
-    hasAiCoach: false,
+    hasAiCoach: true,
+    missHeartsQuestions: Infinity,
     hasVerifiedBadge: true,
     hasAstroScore: true,
     has36Guna: true,
@@ -71,12 +76,12 @@ function getUserTierPermissions(user) {
     return TIER_LIMITS.Free;
   }
 
-  const rawTier = (user.tier || user.planSelected || '').split('·')[0].trim();
+  const rawTier = String(user.tier || user.planSelected || user.subscriptionTier || '').split('·')[0].trim().toLowerCase();
 
-  if (rawTier.includes('Black') || rawTier.includes('Unlimited') || rawTier.includes('1399')) return TIER_LIMITS.Black;
-  if (rawTier.includes('Platinum') || rawTier.includes('Max') || rawTier.includes('999')) return TIER_LIMITS.Platinum;
-  if (rawTier.includes('Elite') || rawTier.includes('Pro') || rawTier.includes('499')) return TIER_LIMITS.Elite;
-  if (rawTier.includes('Premium') || rawTier.includes('Starter') || rawTier.includes('299')) return TIER_LIMITS.Premium;
+  if (rawTier.includes('black') || rawTier.includes('unlimited') || rawTier.includes('1399') || rawTier.includes('vip')) return TIER_LIMITS.Black;
+  if (rawTier.includes('platinum') || rawTier.includes('max') || rawTier.includes('999')) return TIER_LIMITS.Platinum;
+  if (rawTier.includes('elite') || rawTier.includes('pro') || rawTier.includes('499')) return TIER_LIMITS.Elite;
+  if (rawTier.includes('premium') || rawTier.includes('starter') || rawTier.includes('299')) return TIER_LIMITS.Premium;
 
   return TIER_LIMITS.Premium;
 }

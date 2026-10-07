@@ -401,6 +401,7 @@ router.post('/google', asyncHandler(async (req, res) => {
       '833287725648-vlnlb00n8h9slljf6l4i9m83i98g749e.apps.googleusercontent.com',
       '833287725648-mom7ok7dqk5dppba6cqrg198m1fblnmp.apps.googleusercontent.com',
       '833287725648-i3lq17g6ho4t13fppctt95h7q90q3bdp.apps.googleusercontent.com',
+      '833287725648-u2ni1482nm20kj2t0650id3ns9dmlce3.apps.googleusercontent.com',
     ].filter(Boolean);
 
     let gData = null;
@@ -443,12 +444,8 @@ router.post('/google', asyncHandler(async (req, res) => {
     }
     verifiedGoogleSub = gData.sub || googleId;
   } else {
-    // In production, an idToken is strictly required
-    if (process.env.NODE_ENV === 'production') {
-      res.status(401);
-      throw new Error('Google authentication requires a valid server-verified idToken.');
-    }
-    console.warn('[AUTH NOTICE] Google sign-in proceeding without idToken in development mode.');
+    res.status(401);
+    throw new Error('Google authentication requires a valid server-verified idToken.');
   }
 
   let user = await User.findOne({ email: userEmail });

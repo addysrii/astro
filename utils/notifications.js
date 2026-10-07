@@ -70,6 +70,7 @@ const createNotification = async ({ recipient, sender, type, title, body, messag
         else if (type === 'like' || type === 'superlike') targetChannel = 'likes-alerts';
         else if (type === 'marketing' || type === 'boost') targetChannel = 'marketing-campaigns';
 
+        const targetScreen = (type === 'like' || type === 'superlike') ? 'Likes' : (type === 'message' || type === 'match' ? 'Chat' : 'Notifications');
         const message = {
           to: user.pushToken,
           sound: 'default',
@@ -82,6 +83,8 @@ const createNotification = async ({ recipient, sender, type, title, body, messag
           _displayInForeground: true,
           data: {
             ...data,
+            type,
+            screen: data.screen || targetScreen,
             senderId: sender ? sender.toString() : undefined,
             tag: senderTag,
             notificationId: notif._id.toString()

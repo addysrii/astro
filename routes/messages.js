@@ -66,13 +66,16 @@ router.post('/', protect, asyncHandler(async (req, res) => {
   // Background in-app and push notification dispatch (only if recipient enabled message notifications)
   if (targetUser.notifMessages !== false) {
     const isEncrypted = typeof text === 'string' && (text.startsWith('e2ee:v1:') || text.includes('e2ee:v1:'));
+    const isAudioMsg = Boolean(req.body.isAudio || (typeof text === 'string' && (text.startsWith('[audio') || text.startsWith('voice:') || text.includes('/voice-notes/'))));
     const isStoryReply = typeof text === 'string' && text.startsWith('Replied to story:');
-    const isImageMsg = typeof text === 'string' && (text.startsWith('http://') || text.startsWith('https://') || text.includes('cloudinary.com'));
+    const isImageMsg = !isAudioMsg && typeof text === 'string' && (text.startsWith('http://') || text.startsWith('https://') || text.includes('cloudinary.com'));
     let notificationBody = 'Sent you a message';
-    if (isStoryReply) {
+    if (isAudioMsg) {
+      notificationBody = '🎤 Sent a voice note';
+    } else if (isStoryReply) {
       notificationBody = 'Replied to your story';
     } else if (isEncrypted) {
-      notificationBody = 'Sent you a secure encrypted message';
+      notificationBody = 'Sent you a message';
     } else if (isImageMsg) {
       notificationBody = '📷 Sent a photo';
     } else if (typeof text === 'string') {
@@ -276,10 +279,33 @@ router.post('/bio-polish', protect, asyncHandler(async (req, res) => {
   res.json({ success: Boolean(result), data: result });
 }));
 
-// POST /api/messages/miss-minutes-chat - Interactive Conversational Miss Minutes
+// POST /api/messages/miss-minutes-chat - Interactive Conversational Miss Hearts / Miss Minutes
 router.post('/miss-minutes-chat', protect, asyncHandler(async (req, res) => {
   const { candidateUserId, candidateData, question, history = [] } = req.body;
   const { chatWithMissMinutes } = require('../services/aiCoachService');
+  const { getUserTierPermissions } = require('../utils/tierLimits');
+
+  if (!question || !question.trim()) {
+    res.status(400);
+    throw new Error('Question is required');
+  }
+
+  const permissions = getUserTierPermissions(req.user);
+  const limit = permissions.missHeartsQuestions !== undefined ? permissions.missHeartsQuestions : 5;
+  const currentCount = req.user.missHeartsQuestionsCount || 0;
+
+  if (currentCount >= limit) {
+    return res.status(403).json({
+      success: false,
+      limitReached: true,
+      message: `You've used all ${limit} of your free questions with Miss Hearts! Upgrade to Premium for unlimited cosmic guidance ✦`,
+      tierRequired: 'Premium',
+      limit,
+      questionsUsed: currentCount,
+      questionsRemaining: 0
+    });
+  }
+
   let targetUser = candidateData;
   if (candidateUserId && (!targetUser || !targetUser.name)) {
     const fetched = await User.findById(candidateUserId);
@@ -287,13 +313,30 @@ router.post('/miss-minutes-chat', protect, asyncHandler(async (req, res) => {
       targetUser = { ...fetched.toObject(), ...targetUser };
     }
   }
+
   const result = await chatWithMissMinutes({
     currentUser: req.user,
     candidateUser: targetUser,
     question,
     history
   });
-  res.json({ success: Boolean(result), data: result });
+
+  if (result && result.reply) {
+    req.user.missHeartsQuestionsCount = currentCount + 1;
+    await req.user.save();
+  }
+
+  const questionsRemaining = limit === Infinity
+    ? 'Unlimited'
+    : Math.max(0, limit - (req.user.missHeartsQuestionsCount || 0));
+
+  res.json({
+    success: Boolean(result),
+    data: result,
+    questionsUsed: req.user.missHeartsQuestionsCount || 0,
+    questionsRemaining,
+    limitReached: false
+  });
 }));
 
 // Edit a message — PUT /api/messages/:id

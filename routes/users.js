@@ -46,6 +46,8 @@ router.get('/me', protect, asyncHandler(async (req, res) => {
   userObj.likesRemaining = permissions.dailySwipes === Infinity ? 'Unlimited' : Math.max(0, permissions.dailySwipes - user.dailyLikesCount);
   userObj.superLikesRemaining = permissions.superLikesPerWeek === Infinity ? 'Unlimited' : Math.max(0, permissions.superLikesPerWeek - user.weeklySuperLikesCount);
   userObj.rewindsRemaining = permissions.rewindsPerDay === Infinity ? 'Unlimited' : Math.max(0, permissions.rewindsPerDay - user.dailyRewindsCount);
+  userObj.missHeartsQuestionsRemaining = permissions.missHeartsQuestions === Infinity ? 'Unlimited' : Math.max(0, permissions.missHeartsQuestions - (user.missHeartsQuestionsCount || 0));
+  userObj.missHeartsQuestionsCount = user.missHeartsQuestionsCount || 0;
 
   res.json(userObj);
 }));
@@ -499,12 +501,20 @@ router.get('/compatibilities/:targetUserId', protect, asyncHandler(async (req, r
 
 // GET /api/users/premium-status
 router.get('/premium-status', protect, asyncHandler(async (req, res) => {
-  const user = await User.findById(req.user._id).select('isPremium tier planSelected subscriptionExpiresAt dailyLikesCount weeklySuperLikesCount');
+  const { getUserTierPermissions } = require('../utils/tierLimits');
+  const user = await User.findById(req.user._id).select('isPremium tier planSelected subscriptionExpiresAt dailyLikesCount weeklySuperLikesCount missHeartsQuestionsCount');
+  const permissions = getUserTierPermissions(user);
+  const questionsLimit = permissions.missHeartsQuestions !== undefined ? permissions.missHeartsQuestions : 5;
+  const used = user?.missHeartsQuestionsCount || 0;
+
   res.json({
     isPremium: !!user?.isPremium,
     tier: user?.tier || 'Free',
     planSelected: user?.planSelected || 'Free',
-    subscriptionExpiresAt: user?.subscriptionExpiresAt || null
+    subscriptionExpiresAt: user?.subscriptionExpiresAt || null,
+    missHeartsQuestionsCount: used,
+    missHeartsQuestionsLimit: questionsLimit,
+    missHeartsQuestionsRemaining: questionsLimit === Infinity ? 'Unlimited' : Math.max(0, questionsLimit - used)
   });
 }));
 
@@ -634,31 +644,19 @@ router.get('/likes-received', protect, asyncHandler(async (req, res) => {
     if (n.sender) superLikeSenderMap.set(n.sender.toString(), n.data?.comment || true);
   });
 
+  const { computeCompatibility } = require('./matches');
+
   const formattedLikes = likesReceived.map((u, idx) => {
     const isVisible = idx < maxRevealed;
-    const z1 = resolveUserZodiac(currentUser);
-    const z2 = resolveUserZodiac(u);
-    const kundali = calculateKundaliMatch(z1, z2);
-    const numerology = calculateNumerologyMatch(currentUser.dob, u.dob, currentUser.name, u.name);
-    const astroScore = getZodiacCompatibility(z1, z2);
-
-    let interestScore = 60;
-    if (currentUser.interests && u.interests && currentUser.interests.length > 0 && u.interests.length > 0) {
-      const shared = currentUser.interests.filter(i => u.interests.includes(i));
-      const totalUnique = new Set([...currentUser.interests, ...u.interests]).size;
-      interestScore = totalUnique > 0 ? Math.round((shared.length / totalUnique) * 100) : 60;
-    }
-
-    const totalScore = Math.min(99, Math.max(65, Math.round(
-      (kundali.percentage * 0.40) +
-      (numerology.score * 0.30) +
-      (astroScore * 0.20) +
-      (interestScore * 0.10)
-    )));
+    const analysis = computeCompatibility(currentUser, u);
+    const totalScore = analysis.score;
+    const gunasMatched = analysis.gunasMatched;
+    const badges = analysis.badges;
+    const whyText = analysis.whyText;
 
     const realDist = getDistanceKm(currentUser.latitude, currentUser.longitude, u.latitude, u.longitude);
     let distanceKm = realDist;
-    if (distanceKm === null || distanceKm === 0) {
+    if (distanceKm === null || distanceKm === 0 || distanceKm > 200) {
       const myLoc = String(currentUser.location || currentUser.birthCity || 'Delhi').toLowerCase().trim();
       const uLoc = String(u.location || u.birthCity || 'Delhi').toLowerCase().trim();
       const myCity = myLoc.split(',')[0].trim();
@@ -687,7 +685,7 @@ router.get('/likes-received', protect, asyncHandler(async (req, res) => {
       bio: isVisible ? (u.bio || '') : 'Liked your profile! Upgrade to reveal their full profile.',
       location: isVisible ? (u.location || 'Nearby') : 'Nearby',
       distanceKm,
-      zodiacSign: isVisible ? (u.zodiacSign || z2) : 'Aura',
+      zodiacSign: isVisible ? (u.zodiacSign || (u.dob ? getZodiacSign(u.dob) : 'Aura')) : 'Aura',
       moonSign: isVisible ? (u.moonSign || (u.vedicChart && u.vedicChart.chandraRashi) || '') : '',
       relationshipIntent: isVisible ? (u.relationshipIntent || 'Looking for a connection') : 'Liked your profile',
       profession: isVisible ? (u.profession || '') : '',
@@ -702,14 +700,10 @@ router.get('/likes-received', protect, asyncHandler(async (req, res) => {
       kids: isVisible ? (u.kids || '') : '',
       isVerified: Boolean(u.isVerified || (u.safetyVerification && u.safetyVerification.selfieVerified)),
       score: totalScore,
-      gunasMatched: kundali.gunasMatched,
+      gunasMatched,
       maxGunas: 36,
-      badges: [
-        `Kundali ${kundali.gunasMatched}/36 Gunas`,
-        kundali.gunasMatched >= 24 ? 'Uttam Guna Match' : 'Ashtakoot Sync',
-        `Life Path ${numerology.bhagyank1} & ${numerology.bhagyank2}`
-      ],
-      whyText: `Kundali Match: ${kundali.gunasMatched}/36 Gunas. Life Path ${numerology.bhagyank1} & ${numerology.bhagyank2} creates a strong cosmic pull between you two.`,
+      badges,
+      whyText,
       isSuperLike,
       superLikeComment,
       isLocked: !isVisible,

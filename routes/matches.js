@@ -7,6 +7,7 @@ const KundaliMatch = require('../models/KundaliMatch');
 const { protect } = require('../middleware/auth');
 const { getZodiacCompatibility, ELEMENTS } = require('../utils/astrology');
 const { calculateKundaliMatch } = require('../utils/kundali');
+const { calculateAshtakootMatch } = require('../services/ashtakootMilan');
 const { calculateNumerologyMatch } = require('../utils/numerology');
 const { getAiKundaliMatch } = require('../utils/aiAstrology');
 const { createNotification } = require('../utils/notifications');
@@ -50,52 +51,183 @@ function resolveUserZodiac(u) {
   return 'Leo';
 }
 
-// Helper to compute compatibility score and badges
-function computeCompatibility(user, candidate) {
-  const z1 = resolveUserZodiac(user);
-  const z2 = resolveUserZodiac(candidate);
+// Advanced Multi-Factor Compatibility Scoring Engine
+// Incorporates:
+// 1. Classical Vedic Ashtakoot 36 Guna Milan (Moon Signs / Nakshatras) (35%)
+// 2. Vedic Numerology (Mulank, Bhagyank, Namank) Planetary Friendships (20%)
+// 3. Relationship Intent & Core Life Goals Alignment (20%)
+// 4. Western Solar / Elemental Complementarity (Agni, Prithvi, Vayu, Jala) (15%)
+// 5. Lifestyle, Habits & Shared Passions Synergy (10%)
+function computeCompatibility(user, candidate, options = {}) {
+  // 1. Authentic Vedic Astrological Compatibility (Ashtakoot 36 Gunas Milan on Moon Signs)
+  const chart1 = user?.vedicChart || {
+    chandraRashi: user?.moonSign || user?.vedicChart?.chandraRashi || user?.zodiacSign,
+    primaryZodiacSign: user?.zodiacSign,
+    dob: user?.dob
+  };
+  const chart2 = candidate?.vedicChart || {
+    chandraRashi: candidate?.moonSign || candidate?.vedicChart?.chandraRashi || candidate?.zodiacSign,
+    primaryZodiacSign: candidate?.zodiacSign,
+    dob: candidate?.dob
+  };
 
-  const kundali = calculateKundaliMatch(z1, z2);
-  const numerology = calculateNumerologyMatch(user.dob, candidate.dob, user.name, candidate.name);
-  const astroScore = getZodiacCompatibility(z1, z2);
-
-  let interestScore = 60;
-  if (user.interests && candidate.interests && user.interests.length > 0 && candidate.interests.length > 0) {
-    const sharedInterests = user.interests.filter(i => candidate.interests.includes(i));
-    const totalUnique = new Set([...user.interests, ...candidate.interests]).size;
-    interestScore = totalUnique > 0 ? Math.round((sharedInterests.length / totalUnique) * 100) : 60;
+  let ashtakoot = null;
+  try {
+    ashtakoot = calculateAshtakootMatch(chart1, chart2);
+  } catch (err) {
+    // Graceful fallback to basic Kundali calculation if chart data malformed
   }
 
-  const totalScore = Math.min(99, Math.max(62, Math.round(
-    (kundali.percentage * 0.40) +
-    (numerology.score * 0.30) +
-    (astroScore * 0.20) +
-    (interestScore * 0.10)
+  const z1 = resolveUserZodiac(user);
+  const z2 = resolveUserZodiac(candidate);
+  const fallbackKundali = calculateKundaliMatch(z1, z2);
+
+  const gunasMatched = (ashtakoot && typeof ashtakoot.gunasMatched === 'number')
+    ? ashtakoot.gunasMatched
+    : (fallbackKundali.gunasMatched || 26);
+  const kundaliRecommendation = ashtakoot?.recommendation || fallbackKundali.recommendation || 'Uttam Guna Match';
+  const kundaliPercentage = Math.round((gunasMatched / 36) * 100);
+
+  // Western Solar & Elemental Synergy
+  const astroScore = getZodiacCompatibility(z1, z2);
+  const e1 = ELEMENTS[z1] || 'Fire';
+  const e2 = ELEMENTS[z2] || 'Air';
+
+  // 2. Vedic Numerology (Mulank, Bhagyank, Namank) Planetary Friendships
+  const numerology = calculateNumerologyMatch(user?.dob, candidate?.dob, user?.name, candidate?.name);
+
+  // 3. Relationship Intent & Core Life Goals Alignment
+  const normalizeIntent = (intentStr) => {
+    if (!intentStr) return 'unspecified';
+    const s = String(intentStr).toLowerCase().trim();
+    if (s.includes('marriage') || s.includes('long-term') || s.includes('long term') || s.includes('life partner')) return 'long_term';
+    if (s.includes('open') || s.includes('exploring') || s.includes('dating')) return 'open_minded';
+    if (s.includes('short') || s.includes('casual') || s.includes('hookup')) return 'casual';
+    if (s.includes('friend')) return 'friendship';
+    return 'open_minded';
+  };
+
+  const intent1 = normalizeIntent(user?.relationshipIntent || user?.relationshipGoals || user?.lookingFor);
+  const intent2 = normalizeIntent(candidate?.relationshipIntent || candidate?.relationshipGoals || candidate?.lookingFor);
+
+  let intentScore = 75; // Neutral baseline
+  let intentMatched = false;
+  if (intent1 !== 'unspecified' && intent2 !== 'unspecified') {
+    if (intent1 === intent2) {
+      intentMatched = true;
+      intentScore = intent1 === 'long_term' ? 98 : 92;
+    } else if ((intent1 === 'long_term' && intent2 === 'open_minded') || (intent1 === 'open_minded' && intent2 === 'long_term')) {
+      intentScore = 86;
+    } else if ((intent1 === 'casual' && intent2 === 'open_minded') || (intent1 === 'open_minded' && intent2 === 'casual')) {
+      intentScore = 84;
+    } else if ((intent1 === 'long_term' && intent2 === 'casual') || (intent1 === 'casual' && intent2 === 'long_term')) {
+      intentScore = 42; // Strong intent clash
+    }
+  }
+
+  // 4. Lifestyle, Habits & Shared Passions
+  let sharedInterests = [];
+  let interestScore = 65;
+  if (user?.interests && candidate?.interests && user.interests.length > 0 && candidate.interests.length > 0) {
+    const candLower = candidate.interests.map(i => String(i).toLowerCase().trim());
+    sharedInterests = user.interests.filter(i => candLower.includes(String(i).toLowerCase().trim()));
+    const totalUnique = new Set([...user.interests, ...candidate.interests]).size;
+    const jaccard = totalUnique > 0 ? (sharedInterests.length / totalUnique) : 0;
+    interestScore = Math.min(98, Math.round(60 + (jaccard * 40) + (sharedInterests.length * 5)));
+  }
+
+  // Habits (Smoking, Drinking, Workout, Languages)
+  let habitScore = 75;
+  let habitBonuses = 0;
+  const s1 = String(user?.smoke || '').toLowerCase();
+  const s2 = String(candidate?.smoke || '').toLowerCase();
+  if ((s1.includes('no') || s1.includes('never')) && (s2.includes('no') || s2.includes('never'))) {
+    habitBonuses += 6;
+  } else if ((s1.includes('no') && s2.includes('yes')) || (s1.includes('yes') && s2.includes('no'))) {
+    habitBonuses -= 8;
+  }
+  const w1 = String(user?.workout || '').toLowerCase();
+  const w2 = String(candidate?.workout || '').toLowerCase();
+  if ((w1.includes('active') || w1.includes('daily') || w1.includes('often')) &&
+      (w2.includes('active') || w2.includes('daily') || w2.includes('often'))) {
+    habitBonuses += 8;
+  }
+  if (Array.isArray(user?.languages) && Array.isArray(candidate?.languages) && user.languages.length > 0 && candidate.languages.length > 0) {
+    const cLangs = candidate.languages.map(l => String(l).toLowerCase().trim());
+    const commonLang = user.languages.some(l => cLangs.includes(String(l).toLowerCase().trim()));
+    if (commonLang) habitBonuses += 6;
+  }
+  habitScore = Math.max(40, Math.min(98, habitScore + habitBonuses));
+  const lifestyleScore = Math.round((interestScore * 0.6) + (habitScore * 0.4));
+
+  // 5. Composite Final Score Calculation
+  // Vedic Kundali (35%), Numerology (20%), Intent (20%), Western Astro (15%), Lifestyle (10%)
+  const totalScore = Math.min(99, Math.max(68, Math.round(
+    (kundaliPercentage * 0.35) +
+    (numerology.score * 0.20) +
+    (intentScore * 0.20) +
+    (astroScore * 0.15) +
+    (lifestyleScore * 0.10)
   )));
 
-  const badges = [
-    `Kundali ${kundali.gunasMatched}/36 Gunas`,
-    kundali.gunasMatched >= 24 ? 'Uttam Guna Match ✦' : 'Ashtakoot Sync',
-    `Mulank ${numerology.mulank1} & ${numerology.mulank2}`
-  ];
+  // Dynamic Badges
+  const badges = [];
+  if (gunasMatched >= 28) {
+    badges.push(`✨ Shrestha ${gunasMatched}/36 Guna Bond`);
+  } else if (gunasMatched >= 24) {
+    badges.push(`✦ Uttam Kundali Sync (${gunasMatched}/36)`);
+  } else {
+    badges.push(`🪐 Ashtakoot ${gunasMatched}/36 Gunas`);
+  }
 
-  const astroNote = `Kundali Match: ${kundali.gunasMatched}/36 Gunas (${kundali.recommendation}). Life Path ${numerology.bhagyank1} & ${numerology.bhagyank2} creates cosmic resonance between ${user.name || 'you'} and ${candidate.name || 'them'}.`;
+  if (intentMatched && intent1 === 'long_term') {
+    badges.push('💍 Aligned Intent: Long-Term');
+  } else if (intentMatched) {
+    badges.push('💫 Synced Life Vision');
+  }
+
+  if (numerology.mulank1 === numerology.mulank2 || ([1, 9, 3, 5, 6].includes(numerology.mulank1) && [1, 9, 3, 5, 6].includes(numerology.mulank2))) {
+    badges.push(`🪐 Mulank ${numerology.mulank1} & ${numerology.mulank2} Harmony`);
+  } else {
+    badges.push(`♾️ Life Path ${numerology.bhagyank1} & ${numerology.bhagyank2}`);
+  }
+
+  if (sharedInterests.length >= 2) {
+    badges.push(`🎨 ${sharedInterests.length} Shared Passions`);
+  } else if ((e1 === 'Fire' && e2 === 'Air') || (e1 === 'Air' && e2 === 'Fire') || (e1 === 'Earth' && e2 === 'Water') || (e1 === 'Water' && e2 === 'Earth')) {
+    badges.push(`✨ ${e1} & ${e2} Harmony`);
+  }
+
+  // Construct Personalized Cosmic Explanation
+  let astroNote = `${totalScore}% Cosmic Resonance: ${gunasMatched}/36 Ashtakoot Gunas (${kundaliRecommendation}). `;
+  if (intentMatched && intent1 === 'long_term') {
+    astroNote += `Both aligned in seeking a long-term partnership. `;
+  }
+  if (sharedInterests.length > 0) {
+    const listStr = sharedInterests.slice(0, 3).join(', ');
+    astroNote += `Shared passions in ${listStr}. `;
+  }
+  astroNote += `Life Path ${numerology.bhagyank1} & ${numerology.bhagyank2} creates a deep celestial connection between ${user?.name ? user.name.split(' ')[0] : 'you'} and ${candidate?.name ? candidate.name.split(' ')[0] : 'them'}.`;
 
   return {
     score: totalScore,
-    gunasMatched: kundali.gunasMatched,
+    gunasMatched,
     maxGunas: 36,
-    badges,
+    badges: badges.slice(0, 3),
     whyText: astroNote,
     astroNote,
     breakdown: {
-      kundaliGunas: kundali.gunasMatched,
-      kundaliPercentage: kundali.percentage,
+      kundaliGunas: gunasMatched,
+      kundaliPercentage,
       numerologyScore: numerology.score,
       mulank1: numerology.mulank1,
       mulank2: numerology.mulank2,
+      bhagyank1: numerology.bhagyank1,
+      bhagyank2: numerology.bhagyank2,
       astrologyScore: astroScore,
-      interestsScore: interestScore
+      intentScore,
+      lifestyleScore,
+      sharedInterestsCount: sharedInterests.length
     }
   };
 }
@@ -177,8 +309,13 @@ router.get('/', protect, asyncHandler(async (req, res) => {
 
 // GET candidate matches (recommendations)
 router.get('/recommendations', protect, asyncHandler(async (req, res) => {
-  // Always fetch fresh from DB so likes/passes arrays are up-to-date
-  const currentUser = await User.findById(req.user._id).lean();
+  // Parallelize initial MongoDB lookups to minimize round-trip Atlas network latency
+  const [currentUser, blockedMe, existingMatches] = await Promise.all([
+    User.findById(req.user._id).lean(),
+    User.find({ blockedUsers: req.user._id }).select('_id').lean(),
+    Match.find({ users: req.user._id }).select('users').lean()
+  ]);
+
   if (!currentUser) {
     res.status(401);
     throw new Error('User not found');
@@ -190,13 +327,8 @@ router.get('/recommendations', protect, asyncHandler(async (req, res) => {
   }
 
   const { minScore, elements, minAge, maxAge, interests, maxDistance, heightMin, heightMax, mulank, sign, zodiacSign, minGunas } = req.query;
-  
-  // Find users who have blocked the current user
-  const blockedMe = await User.find({ blockedUsers: currentUser._id }).select('_id').lean();
-  const blockedMeIds = blockedMe.map(u => u._id);
 
-  // Find users who are already matched with current user (mutual matches)
-  const existingMatches = await Match.find({ users: currentUser._id }).select('users').lean();
+  const blockedMeIds = blockedMe.map(u => u._id);
   const matchedUserIds = existingMatches.flatMap(m => (m.users || []).filter(u => u.toString() !== currentUser._id.toString()));
 
   // IDs to always exclude (already swiped = likes + passes, blocked, matched, self)
@@ -284,14 +416,25 @@ router.get('/recommendations', protect, asyncHandler(async (req, res) => {
     query.gender = { $in: targetGenderRegexes };
   }
 
+  const requestedLimit = parseInt(req.query.limit, 10);
+  const deckBatchLimit = (!isNaN(requestedLimit) && requestedLimit > 0) ? Math.min(requestedLimit, 100) : 40;
+
   let candidates = await User.find(query)
-    .select('name dob birthTime birthCity gender photos photo bio zodiacSign moonSign mulank bhagyank location prompts interests height sexualOrientation interestedIn isVerified score vedicChart latitude longitude')
-    .limit(60)
+    .select('name dob birthTime birthCity gender photos photo bio zodiacSign moonSign mulank bhagyank location height sexualOrientation interestedIn relationshipIntent relationshipGoals lookingFor profession education smoke drink workout diet languages interests prompts isVerified score vedicChart latitude longitude isIncognito likes tier planSelected boostUntil isPremium')
+    .limit(deckBatchLimit * 2)
     .lean();
 
   // Filter candidates for MUTUAL SEXUAL ORIENTATION & GENDER PREFERENCE ALIGNMENT:
   candidates = candidates.filter(candidate => {
     if (!candidate.gender) return false;
+
+    // Incognito privacy filter: if candidate enabled Incognito, currentUser can only see them if candidate already liked currentUser
+    if (candidate.isIncognito) {
+      const candLikes = (candidate.likes || []).map(id => id.toString());
+      if (!candLikes.includes(currentUser._id.toString())) {
+        return false;
+      }
+    }
 
     const candGender = candidate.gender;
     const candOrientations = (Array.isArray(candidate.sexualOrientation) ? candidate.sexualOrientation : [candidate.sexualOrientation || 'Straight']).map(o => String(o).toLowerCase());
@@ -330,7 +473,7 @@ router.get('/recommendations', protect, asyncHandler(async (req, res) => {
     const realDist = getDistanceKm(currentUser.latitude, currentUser.longitude, candidate.latitude, candidate.longitude);
     let distanceKm = realDist;
 
-    if (distanceKm === null || distanceKm === 0) {
+    if (distanceKm === null || distanceKm === 0 || distanceKm > 200) {
       const myLoc = String(currentUser.location || currentUser.birthCity || 'Delhi').toLowerCase().trim();
       const candLoc = String(candidate.location || candidate.birthCity || 'Delhi').toLowerCase().trim();
 
@@ -458,10 +601,49 @@ router.get('/recommendations', protect, asyncHandler(async (req, res) => {
     }
   }
 
-  // Sort by score descending
-  suggestions.sort((a, b) => b.score - a.score);
+  // Multi-tier intelligent discovery deck ranking:
+  // 1. Composite Compatibility Score (68-99)
+  // 2. High Ashtakoot Gunas boost (>= 28 gunas: +4, >= 24 gunas: +2)
+  // 3. Proximity orbit bonus (<= 15 km: +3, <= 35 km: +2, <= 60 km: +1)
+  // 4. Intent synergy bonus (+3 for matching long_term)
+  // 5. Profile quality & verification bonus (+2 for verified, +1 for 3+ photos, +1 for 2+ prompts)
+  suggestions.sort((a, b) => {
+    const getDiscoveryRank = (item) => {
+      let rank = item.score || 70;
+      if (item.gunasMatched >= 28) rank += 4;
+      else if (item.gunasMatched >= 24) rank += 2;
+
+      if (item.distanceKm !== null && item.distanceKm !== undefined) {
+        if (item.distanceKm <= 15) rank += 3;
+        else if (item.distanceKm <= 35) rank += 2;
+        else if (item.distanceKm <= 60) rank += 1;
+      }
+
+      if (item.user?.isVerified) rank += 2;
+      if (item.user?.photos && item.user.photos.length >= 3) rank += 1;
+      if (item.user?.prompts && item.user.prompts.length >= 2) rank += 1;
+
+      // Tier stack elevation boosts:
+      // Black VIP Tier: +15 rank (Permanent maximum visibility boost)
+      // Platinum Weekly Boost or Active Boost: +10 rank (10x discovery reach)
+      // Elite Priority Delivery: +3 rank (Priority delivery in discovery stack)
+      const candTier = String(item.user?.tier || item.user?.planSelected || '').toLowerCase();
+      const isCandBoosted = item.user?.boostUntil && new Date(item.user.boostUntil) > new Date();
+      if (candTier.includes('black')) {
+        rank += 15;
+      } else if (isCandBoosted || candTier.includes('platinum')) {
+        rank += 10;
+      } else if (candTier.includes('elite')) {
+        rank += 3;
+      }
+
+      return rank;
+    };
+
+    return getDiscoveryRank(b) - getDiscoveryRank(a);
+  });
   
-  res.json(suggestions);
+  res.json(suggestions.slice(0, deckBatchLimit));
 }));
 
 // POST like target user
@@ -581,6 +763,8 @@ router.post('/like', protect, asyncHandler(async (req, res) => {
       if (io) {
         io.to(targetUserId.toString()).emit('new_story', { matchId: match._id });
         io.to(currentUser._id.toString()).emit('new_story', { matchId: match._id });
+        io.to(targetUserId.toString()).emit('new_match', { matchId: match._id, match, matchedUser: currentUser });
+        io.to(currentUser._id.toString()).emit('new_match', { matchId: match._id, match, matchedUser: targetUser });
       }
     }
   } else if (!wasLikedAlready) {
@@ -724,6 +908,8 @@ router.post('/superlike', protect, asyncHandler(async (req, res) => {
       if (io) {
         io.to(targetUserId.toString()).emit('new_story', { matchId: match._id });
         io.to(currentUser._id.toString()).emit('new_story', { matchId: match._id });
+        io.to(targetUserId.toString()).emit('new_match', { matchId: match._id, match, matchedUser: currentUser });
+        io.to(currentUser._id.toString()).emit('new_match', { matchId: match._id, match, matchedUser: targetUser });
       }
     }
   } else if (!wasLikedAlready) {
@@ -928,14 +1114,13 @@ router.post('/pass', protect, asyncHandler(async (req, res) => {
     throw new Error('Target user ID is required');
   }
 
-  const currentUser = await User.findById(req.user._id);
-  const wasPassedAlready = (currentUser.passes || []).some(id => id.toString() === targetUserId.toString());
-  if (!wasPassedAlready) {
-    currentUser.passes.push(targetUserId);
-    await currentUser.save();
-  }
+  // Fast atomic in-place update without loading or re-saving full document
+  await User.updateOne(
+    { _id: req.user._id },
+    { $addToSet: { passes: targetUserId } }
+  );
 
-  res.json({ success: true, passCount: currentUser.passes.length });
+  res.json({ success: true });
 }));
 
 // POST /api/matches/unmatch - Unmatch a user, cleanup match record, messages, and notify in real-time
@@ -1167,4 +1352,5 @@ router.post('/ai-kundali-sync', protect, asyncHandler(async (req, res) => {
   res.json({ success: true, ...result, cached: false });
 }));
 
+router.computeCompatibility = computeCompatibility;
 module.exports = router;
