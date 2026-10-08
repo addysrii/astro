@@ -5,6 +5,7 @@
   "license": "MIT",
   "scripts": {
     "start": "node index.js",
+    "cluster": "node cluster.js",
     "dev": "nodemon index.js",
     "clean-db": "node utils/cleanDb.js",
     "seed-db": "node utils/seedDb.js",
@@ -18,6 +19,7 @@
     "astronomy-engine": "^2.1.19",
     "bcryptjs": "^2.4.3",
     "cloudinary": "^2.10.0",
+    "compression": "^1.8.2",
     "cors": "^2.8.5",
     "crypto-js": "^4.2.0",
     "dotenv": "^16.0.3",

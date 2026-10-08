@@ -8,7 +8,12 @@ const connectDB = async () => {
   }
   try {
     console.log(`Connecting to MongoDB at: ${uri.split('@').pop()}...`);
-    await mongoose.connect(uri);
+  await mongoose.connect(uri, {
+  maxPoolSize: 300,        
+  minPoolSize: 20,         // Keeps connections warm
+  socketTimeoutMS: 30000,
+});
+
     console.log('MongoDB connected successfully');
   } catch (err) {
     console.error('MongoDB connection error:', err.message);

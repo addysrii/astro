@@ -51,6 +51,59 @@ function resolveUserZodiac(u) {
   return 'Leo';
 }
 
+// In-memory LRU Compatibility Cache to avoid repeated expensive Vedic synastry calculations
+const compatibilityCache = new Map();
+const MAX_COMPATIBILITY_CACHE = 50000;
+
+function computeCompatibility(user, candidate, options = {}) {
+  const uId = user?._id ? String(user._id) : null;
+  const cId = candidate?._id ? String(candidate._id) : null;
+  const cacheKey = (uId && cId) ? `${uId}_${cId}` : null;
+  if (cacheKey && compatibilityCache.has(cacheKey)) {
+    return compatibilityCache.get(cacheKey);
+  }
+
+  const result = _computeCompatibilityRaw(user, candidate, options);
+  if (cacheKey) {
+    if (compatibilityCache.size >= MAX_COMPATIBILITY_CACHE) {
+      const iter = compatibilityCache.keys();
+      for (let i = 0; i < 10000; i++) {
+        const next = iter.next();
+        if (next.done) break;
+        compatibilityCache.delete(next.value);
+      }
+    }
+    compatibilityCache.set(cacheKey, result);
+  }
+  return result;
+}
+
+// In-memory Short TTL Recommendation Feed Cache
+const feedCache = new Map();
+const FEED_CACHE_TTL_MS = 30000;
+
+function getFeedCacheKey(userId, query) {
+  return `${userId}_${JSON.stringify(query || {})}`;
+}
+
+function removeTargetFromFeedCache(userId, targetUserId) {
+  if (!userId) return;
+  const uIdStr = userId.toString();
+  const tIdStr = targetUserId ? targetUserId.toString() : null;
+  for (const [key, entry] of feedCache.entries()) {
+    if (key.startsWith(uIdStr)) {
+      if (tIdStr && entry.data && Array.isArray(entry.data)) {
+        entry.data = entry.data.filter(item => item?.user?._id?.toString() !== tIdStr);
+        if (entry.data.length === 0) {
+          feedCache.delete(key);
+        }
+      } else {
+        feedCache.delete(key);
+      }
+    }
+  }
+}
+
 // Advanced Multi-Factor Compatibility Scoring Engine
 // Incorporates:
 // 1. Classical Vedic Ashtakoot 36 Guna Milan (Moon Signs / Nakshatras) (35%)
@@ -58,7 +111,7 @@ function resolveUserZodiac(u) {
 // 3. Relationship Intent & Core Life Goals Alignment (20%)
 // 4. Western Solar / Elemental Complementarity (Agni, Prithvi, Vayu, Jala) (15%)
 // 5. Lifestyle, Habits & Shared Passions Synergy (10%)
-function computeCompatibility(user, candidate, options = {}) {
+function _computeCompatibilityRaw(user, candidate, options = {}) {
   // 1. Authentic Vedic Astrological Compatibility (Ashtakoot 36 Gunas Milan on Moon Signs)
   const chart1 = user?.vedicChart || {
     chandraRashi: user?.moonSign || user?.vedicChart?.chandraRashi || user?.zodiacSign,
@@ -309,9 +362,17 @@ router.get('/', protect, asyncHandler(async (req, res) => {
 
 // GET candidate matches (recommendations)
 router.get('/recommendations', protect, asyncHandler(async (req, res) => {
+  const cacheKey = getFeedCacheKey(req.user._id, req.query);
+  const cachedFeed = feedCache.get(cacheKey);
+  if (cachedFeed && (Date.now() - cachedFeed.timestamp < FEED_CACHE_TTL_MS)) {
+    return res.json(cachedFeed.data);
+  }
+
   // Parallelize initial MongoDB lookups to minimize round-trip Atlas network latency
   const [currentUser, blockedMe, existingMatches] = await Promise.all([
-    User.findById(req.user._id).lean(),
+    User.findById(req.user._id)
+      .select('gender interestedIn sexualOrientation likes passes blockedUsers isPaused latitude longitude location birthCity zodiacSign moonSign dob name relationshipIntent relationshipGoals lookingFor interests smoke drink workout languages vedicChart mulank bhagyank tier planSelected isPremium')
+      .lean(),
     User.find({ blockedUsers: req.user._id }).select('_id').lean(),
     Match.find({ users: req.user._id }).select('users').lean()
   ]);
@@ -643,7 +704,15 @@ router.get('/recommendations', protect, asyncHandler(async (req, res) => {
     return getDiscoveryRank(b) - getDiscoveryRank(a);
   });
   
-  res.json(suggestions.slice(0, deckBatchLimit));
+  const responseData = suggestions.slice(0, deckBatchLimit);
+  if (feedCache.size > 5000) {
+    const now = Date.now();
+    for (const [k, v] of feedCache.entries()) {
+      if (now - v.timestamp > FEED_CACHE_TTL_MS) feedCache.delete(k);
+    }
+  }
+  feedCache.set(cacheKey, { timestamp: Date.now(), data: responseData });
+  res.json(responseData);
 }));
 
 // POST like target user
@@ -653,10 +722,14 @@ router.post('/like', protect, asyncHandler(async (req, res) => {
     res.status(400);
     throw new Error('Target user ID is required');
   }
+  removeTargetFromFeedCache(req.user._id, targetUserId);
 
   const { getUserTierPermissions } = require('../utils/tierLimits');
-  const currentUser = await User.findById(req.user._id);
-  const targetUser = await User.findById(targetUserId);
+  const [currentUser, targetUser, existingMatch] = await Promise.all([
+    User.findById(req.user._id).select('isPaused tier planSelected isPremium dailyLikesCount lastLikeResetDate likes name zodiacSign moonSign dob vedicChart').lean(),
+    User.findById(targetUserId).select('likes name isPaused zodiacSign moonSign dob vedicChart').lean(),
+    Match.findOne({ users: { $all: [req.user._id, targetUserId] } }).lean()
+  ]);
 
   if (!targetUser) {
     res.status(404);
@@ -664,10 +737,6 @@ router.post('/like', protect, asyncHandler(async (req, res) => {
   }
 
   // Prevent liking if already mutually matched
-  const existingMatch = await Match.findOne({
-    users: { $all: [currentUser._id, targetUserId] }
-  }).populate('users', 'name photos photo dob gender zodiacSign location profession bio mulank');
-
   if (existingMatch) {
     return res.json({
       success: true,
@@ -709,16 +778,17 @@ router.post('/like', protect, asyncHandler(async (req, res) => {
     });
   }
 
-  // Increment like counter
-  currentUser.dailyLikesCount = (currentUser.dailyLikesCount || 0) + 1;
+  const wasLikedAlready = (currentUser.likes || []).some(id => id.toString() === targetUserId.toString());
 
-  // Add to likes if not already liked and remove from passes
-  let wasLikedAlready = (currentUser.likes || []).some(id => id.toString() === targetUserId.toString());
-  if (!wasLikedAlready) {
-    currentUser.likes.push(targetUserId);
-  }
-  currentUser.passes = (currentUser.passes || []).filter(id => id && id.toString() !== targetUserId.toString());
-  await currentUser.save();
+  // Fast atomic in-place update avoids document write serialization lock and version conflict
+  await User.updateOne(
+    { _id: currentUser._id },
+    {
+      $addToSet: { likes: targetUserId },
+      $pull: { passes: targetUserId },
+      $inc: { dailyLikesCount: 1 }
+    }
+  );
 
   // Check if target user likes current user (mutual match)
   const isMutual = (targetUser.likes || []).some(id => id.toString() === currentUser._id.toString());
@@ -726,11 +796,7 @@ router.post('/like', protect, asyncHandler(async (req, res) => {
   let isNewMatchCreated = false;
 
   if (isMutual) {
-    // Check if Match document already exists
-    match = await Match.findOne({
-      users: { $all: [currentUser._id, targetUserId] }
-    });
-
+    match = existingMatch;
     if (!match) {
       isNewMatchCreated = true;
       // Calculate final match score
@@ -798,10 +864,13 @@ router.post('/superlike', protect, asyncHandler(async (req, res) => {
     res.status(400);
     throw new Error('Target user ID is required');
   }
+  removeTargetFromFeedCache(req.user._id, targetUserId);
 
   const { getUserTierPermissions } = require('../utils/tierLimits');
-  const currentUser = await User.findById(req.user._id);
-  const targetUser = await User.findById(targetUserId);
+  const [currentUser, targetUser] = await Promise.all([
+    User.findById(req.user._id),
+    User.findById(targetUserId)
+  ]);
 
   if (!targetUser) {
     res.status(404);
@@ -1113,6 +1182,7 @@ router.post('/pass', protect, asyncHandler(async (req, res) => {
     res.status(400);
     throw new Error('Target user ID is required');
   }
+  removeTargetFromFeedCache(req.user._id, targetUserId);
 
   // Fast atomic in-place update without loading or re-saving full document
   await User.updateOne(
