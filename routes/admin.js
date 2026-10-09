@@ -262,26 +262,40 @@ router.get('/users', asyncHandler(async (req, res) => {
 
   const query = {};
 
-  if (search) {
+  if (search && search.trim()) {
+    const escaped = search.trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
     query.$or = [
-      { name: { $regex: search, $options: 'i' } },
-      { phone: { $regex: search, $options: 'i' } },
-      { email: { $regex: search, $options: 'i' } },
-      { location: { $regex: search, $options: 'i' } }
+      { name: { $regex: escaped, $options: 'i' } },
+      { phone: { $regex: escaped, $options: 'i' } },
+      { email: { $regex: escaped, $options: 'i' } },
+      { location: { $regex: escaped, $options: 'i' } }
     ];
   }
 
   if (tier && tier !== 'all') {
-    query.tier = tier;
+    if (tier.toLowerCase() === 'free') {
+      query.$or = [
+        { tier: { $in: ['Free', null] } },
+        { tier: { $exists: false } },
+        { subscriptionTier: { $in: ['Free', null] } },
+        { subscriptionTier: { $exists: false } }
+      ];
+    } else {
+      query.$or = [
+        { tier: new RegExp(`^${tier}$`, 'i') },
+        { subscriptionTier: new RegExp(`^${tier}$`, 'i') },
+        { planSelected: new RegExp(`^${tier}$`, 'i') }
+      ];
+    }
   }
 
   if (gender && gender !== 'all') {
-    query.gender = gender;
+    query.gender = new RegExp(`^${gender}$`, 'i');
   }
 
-  if (verified === 'true') {
+  if (verified === 'true' || verified === 'verified') {
     query.isVerified = true;
-  } else if (verified === 'false') {
+  } else if (verified === 'false' || verified === 'unverified') {
     query.isVerified = { $ne: true };
   }
 
@@ -290,7 +304,7 @@ router.get('/users', asyncHandler(async (req, res) => {
 
   const [users, totalCount] = await Promise.all([
     User.find(query)
-      .select('name phone email photos isVerified tier isPremium gender location zodiacSign createdAt pushToken isBanned')
+      .select('name phone email photos isVerified tier subscriptionTier isPremium gender location dob age zodiacSign createdAt pushToken isBanned')
       .sort({ createdAt: -1 })
       .skip(skip)
       .limit(parsedLimit),
@@ -303,6 +317,13 @@ router.get('/users', asyncHandler(async (req, res) => {
   const usersWithOnlineStatus = users.map(u => {
     const uObj = u.toObject();
     uObj.isOnline = onlineSet.has(String(u._id));
+    uObj.tier = uObj.subscriptionTier || uObj.tier || (uObj.isPremium ? 'Premium' : 'Free');
+    if (!uObj.age && uObj.dob) {
+      const birth = new Date(uObj.dob);
+      if (!isNaN(birth.getTime())) {
+        uObj.age = new Date().getFullYear() - birth.getFullYear();
+      }
+    }
     return uObj;
   });
 
