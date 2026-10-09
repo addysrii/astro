@@ -15,7 +15,12 @@ const fileFilter = (req, file, cb) => {
     'video/mp4', 'video/quicktime', 'video/webm', 'video/3gpp',
     'audio/mpeg', 'audio/wav', 'audio/ogg', 'audio/mp4', 'audio/m4a'
   ];
-  if (allowed.includes(file.mimetype) || (file.mimetype && (file.mimetype.startsWith('image/') || file.mimetype.startsWith('video/') || file.mimetype.startsWith('audio/')) && !file.mimetype.includes('svg') && !file.mimetype.includes('html'))) {
+  const isSafeExt = file.originalname && /\.(jpe?g|png|webp|gif|mp4|mov|webm|3gp|m4v|mp3|wav|ogg|m4a)$/i.test(file.originalname);
+  if (
+    allowed.includes(file.mimetype) ||
+    isSafeExt ||
+    (file.mimetype && (file.mimetype.startsWith('image/') || file.mimetype.startsWith('video/') || file.mimetype.startsWith('audio/')) && !file.mimetype.includes('svg') && !file.mimetype.includes('html'))
+  ) {
     cb(null, true);
   } else {
     cb(new Error(`Unsupported file type: ${file.mimetype}`), false);
@@ -42,9 +47,14 @@ router.post('/media', protect, upload.single('file'), asyncHandler(async (req, r
   }
 
   const folder = req.query.folder || 'aura-app/media';
-  const isVideo = req.file.mimetype.startsWith('video/');
-  const isAudio = req.file.mimetype.startsWith('audio/');
-  const isGif   = req.file.mimetype === 'image/gif';
+  const isVideo = req.file.mimetype.startsWith('video/') ||
+                  req.query.type === 'video' ||
+                  /\.(mp4|mov|webm|3gp|m4v)$/i.test(req.file.originalname || '');
+  const isAudio = req.file.mimetype.startsWith('audio/') ||
+                  req.query.type === 'audio' ||
+                  /\.(mp3|wav|ogg|m4a)$/i.test(req.file.originalname || '');
+  const isGif   = req.file.mimetype === 'image/gif' ||
+                  /\.gif$/i.test(req.file.originalname || '');
 
   const uploadOptions = {
     folder,
