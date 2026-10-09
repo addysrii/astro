@@ -317,6 +317,33 @@ router.get('/users', asyncHandler(async (req, res) => {
   });
 }));
 
+// ── GET /api/admin/users/:id: Full Profile Inspection (Module 1) ─────────────
+router.get('/users/:id', asyncHandler(async (req, res) => {
+  const { id } = req.params;
+  const user = await User.findById(id).select('-password -otp -emailOtp -resetPasswordOtp');
+  if (!user) {
+    res.status(404);
+    throw new Error('User not found');
+  }
+
+  const [matchCount, ticketCount] = await Promise.all([
+    Match.countDocuments({ users: user._id }),
+    SupportTicket.countDocuments({ $or: [{ reportedUser: user._id }, { user: user._id }] })
+  ]);
+
+  const getOnlineUsers = req.app.get('getOnlineUsers');
+  const onlineSet = new Set(getOnlineUsers ? getOnlineUsers().map(String) : []);
+  const uObj = user.toObject();
+  uObj.isOnline = onlineSet.has(String(user._id));
+  uObj.stats = {
+    matches: matchCount,
+    tickets: ticketCount,
+    likesGiven: (user.likes || []).length
+  };
+
+  res.json({ success: true, user: uObj });
+}));
+
 // ── POST /api/admin/users/:id/action: Moderation (Verify / Ban) ──────────────
 router.post('/users/:id/action', asyncHandler(async (req, res) => {
   const { id } = req.params;
