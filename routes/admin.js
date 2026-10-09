@@ -7,9 +7,32 @@ const Message = require('../models/Message');
 const Match = require('../models/Match');
 const Payment = require('../models/Payment');
 const Notification = require('../models/Notification');
+const AuditLog = require('../models/AuditLog');
+const AppConfig = require('../models/AppConfig');
+const Coupon = require('../models/Coupon');
+const SupportTicket = require('../models/SupportTicket');
+const DeletionReason = require('../models/DeletionReason');
 const { createNotification } = require('../utils/notifications');
 
 const { createRateLimiter } = require('../middleware/rateLimiter');
+
+// Audit Logger Helper
+const logAdminAction = async ({ adminUser = 'admin', action, targetType = 'Other', targetId = '', targetName = '', details = {}, req }) => {
+  try {
+    const ip = req ? (req.headers['x-forwarded-for'] || req.socket?.remoteAddress || '') : '';
+    await AuditLog.create({
+      adminUser,
+      action,
+      targetType,
+      targetId: String(targetId || ''),
+      targetName: targetName || '',
+      details: details || {},
+      ipAddress: ip,
+    });
+  } catch (err) {
+    console.error('[AuditLog] Error saving log:', err.message);
+  }
+};
 
 if (process.env.NODE_ENV === 'production' && (!process.env.ADMIN_PASSWORD || process.env.ADMIN_PASSWORD === 'auraadmin@2026')) {
   console.error('[CRITICAL SECURITY WARNING] ADMIN_PASSWORD must be changed from default in production!');
@@ -648,7 +671,6 @@ router.get('/campaigns', asyncHandler(async (req, res) => {
 
 // ── GET /api/admin/deletion-reasons: Feedback Analytics on Deleted Accounts ──
 router.get('/deletion-reasons', adminProtect, asyncHandler(async (req, res) => {
-  const DeletionReason = require('../models/DeletionReason');
   const reasons = await DeletionReason.find().sort({ createdAt: -1 }).limit(100);
   const totalCount = await DeletionReason.countDocuments();
   res.json({
@@ -656,6 +678,346 @@ router.get('/deletion-reasons', adminProtect, asyncHandler(async (req, res) => {
     count: totalCount,
     reasons
   });
+}));
+
+// ── MODULE 3: PAYMENTS & TRANSACTIONS ────────────────────────────────────────
+router.get('/payments', asyncHandler(async (req, res) => {
+  const page = parseInt(req.query.page) || 1;
+  const limit = parseInt(req.query.limit) || 25;
+  const search = req.query.search || '';
+  const status = req.query.status || '';
+  const gateway = req.query.gateway || '';
+
+  const query = {};
+  if (status && status !== 'all') query.status = status;
+  if (gateway && gateway !== 'all') query.gateway = gateway;
+  if (search) {
+    query.$or = [
+      { orderId: { $regex: search, $options: 'i' } },
+      { paymentId: { $regex: search, $options: 'i' } },
+      { planSelected: { $regex: search, $options: 'i' } },
+    ];
+  }
+
+  const total = await Payment.countDocuments(query);
+  const payments = await Payment.find(query)
+    .populate('user', 'name phone email tier isPremium photos')
+    .sort({ createdAt: -1 })
+    .skip((page - 1) * limit)
+    .limit(limit);
+
+  const totalPaidAmount = await Payment.aggregate([
+    { $match: { status: 'paid' } },
+    { $group: { _id: null, total: { $sum: '$amount' } } }
+  ]);
+
+  res.json({
+    success: true,
+    payments,
+    total,
+    page,
+    pages: Math.ceil(total / limit) || 1,
+    totalRevenue: totalPaidAmount[0]?.total || 0,
+  });
+}));
+
+router.post('/payments/:id/status', asyncHandler(async (req, res) => {
+  const { id } = req.params;
+  const { status, reason } = req.body;
+  const payment = await Payment.findById(id).populate('user', 'name phone email');
+  if (!payment) {
+    res.status(404);
+    throw new Error('Payment not found');
+  }
+  const prevStatus = payment.status;
+  payment.status = status;
+  await payment.save();
+
+  await logAdminAction({
+    adminUser: req.admin?.user || 'admin',
+    action: 'UPDATE_PAYMENT_STATUS',
+    targetType: 'Payment',
+    targetId: payment._id,
+    targetName: payment.orderId,
+    details: { prevStatus, newStatus: status, reason },
+    req,
+  });
+
+  res.json({ success: true, payment, message: `Payment status updated to ${status}` });
+}));
+
+// ── MODULE 5: REPORTS & CSV EXPORTS ─────────────────────────────────────────
+router.get('/reports/users-csv', asyncHandler(async (req, res) => {
+  const users = await User.find({})
+    .select('name phone email gender tier isPremium isVerified isBanned createdAt birthDate likesSent likesReceived city')
+    .sort({ createdAt: -1 });
+
+  const escapeCsv = (v) => `"${String(v || '').replace(/"/g, '""')}"`;
+  const csvRows = [
+    ['ID', 'Name', 'Phone', 'Email', 'Gender', 'City', 'Tier', 'Is Premium', 'Is Verified', 'Is Banned', 'Joined At', 'Likes Sent', 'Likes Received'].join(',')
+  ];
+
+  users.forEach(u => {
+    csvRows.push([
+      escapeCsv(u._id),
+      escapeCsv(u.name),
+      escapeCsv(u.phone),
+      escapeCsv(u.email),
+      escapeCsv(u.gender),
+      escapeCsv(u.city),
+      escapeCsv(u.tier || 'Free'),
+      u.isPremium ? 'YES' : 'NO',
+      u.isVerified ? 'YES' : 'NO',
+      u.isBanned ? 'YES' : 'NO',
+      escapeCsv(u.createdAt ? new Date(u.createdAt).toISOString() : ''),
+      u.likesSent?.length || 0,
+      u.likesReceived?.length || 0,
+    ].join(','));
+  });
+
+  await logAdminAction({
+    adminUser: req.admin?.user || 'admin',
+    action: 'EXPORT_USERS_CSV',
+    targetType: 'User',
+    details: { count: users.length },
+    req,
+  });
+
+  res.setHeader('Content-Type', 'text/csv');
+  res.setHeader('Content-Disposition', `attachment; filename="aura-users-export-${Date.now()}.csv"`);
+  res.send(csvRows.join('\n'));
+}));
+
+router.get('/reports/payments-csv', asyncHandler(async (req, res) => {
+  const payments = await Payment.find({})
+    .populate('user', 'name phone email')
+    .sort({ createdAt: -1 });
+
+  const escapeCsv = (v) => `"${String(v || '').replace(/"/g, '""')}"`;
+  const csvRows = [
+    ['Order ID', 'Payment ID', 'User Name', 'User Phone', 'User Email', 'Plan', 'Amount (INR)', 'Gateway', 'Status', 'Date'].join(',')
+  ];
+
+  payments.forEach(p => {
+    csvRows.push([
+      escapeCsv(p.orderId),
+      escapeCsv(p.paymentId || ''),
+      escapeCsv(p.user?.name || 'Unknown'),
+      escapeCsv(p.user?.phone || ''),
+      escapeCsv(p.user?.email || ''),
+      escapeCsv(p.planSelected),
+      p.amount,
+      escapeCsv(p.gateway),
+      escapeCsv(p.status),
+      escapeCsv(p.createdAt ? new Date(p.createdAt).toISOString() : ''),
+    ].join(','));
+  });
+
+  await logAdminAction({
+    adminUser: req.admin?.user || 'admin',
+    action: 'EXPORT_PAYMENTS_CSV',
+    targetType: 'Payment',
+    details: { count: payments.length },
+    req,
+  });
+
+  res.setHeader('Content-Type', 'text/csv');
+  res.setHeader('Content-Disposition', `attachment; filename="aura-payments-export-${Date.now()}.csv"`);
+  res.send(csvRows.join('\n'));
+}));
+
+// ── MODULE 10: AUDIT LOGS & ACTIVITY HISTORY ─────────────────────────────────
+router.get('/audit-logs', asyncHandler(async (req, res) => {
+  const limit = parseInt(req.query.limit) || 100;
+  const actionFilter = req.query.action || '';
+  const query = {};
+  if (actionFilter && actionFilter !== 'all') query.action = actionFilter;
+
+  const logs = await AuditLog.find(query).sort({ createdAt: -1 }).limit(limit);
+  const total = await AuditLog.countDocuments(query);
+  res.json({ success: true, logs, total });
+}));
+
+// ── MODULE 11 & 16: FEATURE FLAGS, APP REMOTE CONFIG & VERSION CONTROL ───────
+router.get('/config', asyncHandler(async (req, res) => {
+  let config = await AppConfig.findOne({ key: 'global_config' });
+  if (!config) {
+    config = await AppConfig.create({ key: 'global_config' });
+  }
+  res.json({ success: true, config });
+}));
+
+router.put('/config', asyncHandler(async (req, res) => {
+  let config = await AppConfig.findOne({ key: 'global_config' });
+  if (!config) {
+    config = new AppConfig({ key: 'global_config' });
+  }
+
+  const allowedFields = [
+    'minIosVersion', 'minAndroidVersion', 'forceUpdate', 'updateMessage',
+    'storeUrlIos', 'storeUrlAndroid', 'maintenanceMode', 'maintenanceMessage',
+    'freeDailySwipes', 'freeSuperLikesWeekly', 'freeMissHeartsDaily', 'announcementBanner'
+  ];
+
+  allowedFields.forEach(f => {
+    if (req.body[f] !== undefined) config[f] = req.body[f];
+  });
+
+  config.updatedBy = req.admin?.user || 'admin';
+  config.updatedAt = new Date();
+  await config.save();
+
+  await logAdminAction({
+    adminUser: req.admin?.user || 'admin',
+    action: 'UPDATE_APP_CONFIG',
+    targetType: 'Config',
+    details: req.body,
+    req,
+  });
+
+  res.json({ success: true, message: 'App configuration updated successfully', config });
+}));
+
+// ── MODULE 12: COUPONS & DISCOUNT MANAGEMENT ─────────────────────────────────
+router.get('/coupons', asyncHandler(async (req, res) => {
+  const coupons = await Coupon.find().sort({ createdAt: -1 });
+  res.json({ success: true, coupons });
+}));
+
+router.post('/coupons', asyncHandler(async (req, res) => {
+  const { code, discountType, discountValue, minOrderAmount, maxDiscount, maxUses, expiresAt, description } = req.body;
+  if (!code || !discountValue) {
+    res.status(400);
+    throw new Error('Coupon code and discount value are required');
+  }
+
+  const existing = await Coupon.findOne({ code: code.trim().toUpperCase() });
+  if (existing) {
+    res.status(400);
+    throw new Error('A coupon with this code already exists');
+  }
+
+  const coupon = await Coupon.create({
+    code: code.trim().toUpperCase(),
+    discountType: discountType || 'percent',
+    discountValue: Number(discountValue),
+    minOrderAmount: Number(minOrderAmount) || 0,
+    maxDiscount: Number(maxDiscount) || 1000,
+    maxUses: Number(maxUses) || 100,
+    expiresAt: expiresAt ? new Date(expiresAt) : new Date(Date.now() + 30 * 24 * 60 * 60 * 1000),
+    description: description || '',
+    createdBy: req.admin?.user || 'admin',
+  });
+
+  await logAdminAction({
+    adminUser: req.admin?.user || 'admin',
+    action: 'CREATE_COUPON',
+    targetType: 'Coupon',
+    targetId: coupon._id,
+    targetName: coupon.code,
+    details: { discountType, discountValue, maxUses },
+    req,
+  });
+
+  res.status(201).json({ success: true, message: `Coupon ${coupon.code} created!`, coupon });
+}));
+
+router.delete('/coupons/:id', asyncHandler(async (req, res) => {
+  const coupon = await Coupon.findByIdAndDelete(req.params.id);
+  if (!coupon) {
+    res.status(404);
+    throw new Error('Coupon not found');
+  }
+
+  await logAdminAction({
+    adminUser: req.admin?.user || 'admin',
+    action: 'DELETE_COUPON',
+    targetType: 'Coupon',
+    targetId: req.params.id,
+    targetName: coupon.code,
+    req,
+  });
+
+  res.json({ success: true, message: `Coupon ${coupon.code} deleted successfully` });
+}));
+
+// ── MODULE 8: SUPPORT & TICKET MANAGEMENT ─────────────────────────────────────
+router.get('/support/tickets', asyncHandler(async (req, res) => {
+  const status = req.query.status || '';
+  const category = req.query.category || '';
+  const query = {};
+  if (status && status !== 'all') query.status = status;
+  if (category && category !== 'all') query.category = category;
+
+  const tickets = await SupportTicket.find(query)
+    .populate('userId', 'name phone email tier photos')
+    .populate('reportedUserId', 'name phone email photos tier')
+    .sort({ createdAt: -1 })
+    .limit(100);
+
+  const openCount = await SupportTicket.countDocuments({ status: 'open' });
+  const resolvedCount = await SupportTicket.countDocuments({ status: 'resolved' });
+
+  res.json({ success: true, tickets, openCount, resolvedCount });
+}));
+
+router.post('/support/tickets/:id/resolve', asyncHandler(async (req, res) => {
+  const { status = 'resolved', adminNotes = '' } = req.body;
+  const ticket = await SupportTicket.findById(req.params.id);
+  if (!ticket) {
+    res.status(404);
+    throw new Error('Support ticket not found');
+  }
+
+  ticket.status = status;
+  ticket.adminNotes = adminNotes;
+  ticket.resolvedAt = new Date();
+  ticket.resolvedBy = req.admin?.user || 'admin';
+  await ticket.save();
+
+  await logAdminAction({
+    adminUser: req.admin?.user || 'admin',
+    action: 'RESOLVE_TICKET',
+    targetType: 'Ticket',
+    targetId: ticket._id,
+    targetName: ticket.subject,
+    details: { status, adminNotes },
+    req,
+  });
+
+  res.json({ success: true, message: `Ticket marked as ${status}`, ticket });
+}));
+
+// ── MODULE 15: SESSION & DEVICE MANAGEMENT ───────────────────────────────────
+router.post('/users/:id/force-logout', asyncHandler(async (req, res) => {
+  const user = await User.findById(req.params.id);
+  if (!user) {
+    res.status(404);
+    throw new Error('User not found');
+  }
+
+  const previousPush = user.pushToken;
+  user.pushToken = null;
+  user.expoPushToken = null;
+  await user.save();
+
+  const io = req.app.get('io');
+  if (io) {
+    io.to(user._id.toString()).emit('force_logout', { message: 'Your session has been terminated by administration.' });
+    io.in(user._id.toString()).disconnectSockets(true);
+  }
+
+  await logAdminAction({
+    adminUser: req.admin?.user || 'admin',
+    action: 'FORCE_LOGOUT_USER',
+    targetType: 'User',
+    targetId: user._id,
+    targetName: user.name,
+    details: { previousPushToken: Boolean(previousPush) },
+    req,
+  });
+
+  res.json({ success: true, message: `Session and device access revoked for ${user.name}` });
 }));
 
 module.exports = router;

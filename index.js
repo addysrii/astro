@@ -79,6 +79,40 @@ app.get(['/api/health', '/health'], (req, res) => {
   res.status(200).json({ status: 'ok', service: 'aura-backend', timestamp: Date.now() });
 });
 
+// Public App Remote Config & Version Check Endpoint (Mobile Clients)
+app.get(['/api/app-config', '/app-config'], async (req, res) => {
+  try {
+    const AppConfig = require('./models/AppConfig');
+    let config = await AppConfig.findOne({ key: 'global_config' });
+    if (!config) {
+      config = await AppConfig.create({ key: 'global_config' });
+    }
+    res.json({
+      success: true,
+      minIosVersion: config.minIosVersion,
+      minAndroidVersion: config.minAndroidVersion,
+      forceUpdate: config.forceUpdate,
+      updateMessage: config.updateMessage,
+      storeUrlIos: config.storeUrlIos,
+      storeUrlAndroid: config.storeUrlAndroid,
+      maintenanceMode: config.maintenanceMode,
+      maintenanceMessage: config.maintenanceMessage,
+      freeDailySwipes: config.freeDailySwipes,
+      freeSuperLikesWeekly: config.freeSuperLikesWeekly,
+      freeMissHeartsDaily: config.freeMissHeartsDaily,
+      announcementBanner: config.announcementBanner,
+    });
+  } catch (err) {
+    res.json({
+      success: true,
+      minIosVersion: '0.2.4',
+      minAndroidVersion: '0.2.4',
+      forceUpdate: false,
+      maintenanceMode: false,
+    });
+  }
+});
+
 // Pre-warm Google and Apple public certs in background on server start
 try {
   fetch('https://www.googleapis.com/oauth2/v3/certs').catch(() => {});
