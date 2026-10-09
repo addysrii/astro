@@ -682,10 +682,31 @@ router.post('/matchmaker', asyncHandler(async (req, res) => {
     });
   }
 
+  // Send cosmic match notifications asynchronously
+  createNotification({
+    recipient: user2Id,
+    sender: user1Id,
+    type: 'match',
+    title: "It's a Cosmic Match!",
+    body: `The stars aligned between you and ${u1.name || 'someone'}. Connect now!`,
+    data: { matchId: match._id.toString() }
+  }).catch(e => console.error('[Notif error]:', e.message));
+
+  createNotification({
+    recipient: user1Id,
+    sender: user2Id,
+    type: 'match',
+    title: "It's a Cosmic Match!",
+    body: `The stars aligned between you and ${u2.name || 'someone'}. Connect now!`,
+    data: { matchId: match._id.toString() }
+  }).catch(e => console.error('[Notif error]:', e.message));
+
   const io = req.app.get('io');
   if (io) {
     io.to(user1Id.toString()).emit('new_story', { matchId: match._id });
     io.to(user2Id.toString()).emit('new_story', { matchId: match._id });
+    io.to(user1Id.toString()).emit('new_match', { matchId: match._id, match, matchedUser: u2 });
+    io.to(user2Id.toString()).emit('new_match', { matchId: match._id, match, matchedUser: u1 });
   }
 
   res.json({
