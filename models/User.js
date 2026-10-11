@@ -88,6 +88,8 @@ const userSchema = new mongoose.Schema({
   boostUntil: { type: Date, default: null },
   isVerified: { type: Boolean, default: false },
   isBanned: { type: Boolean, default: false },
+  currentSessionId: { type: String, default: null },
+  lastLoginAt: { type: Date, default: null },
   verificationStatus: { type: String, enum: ['VERIFIED', 'FAILED', 'UNVERIFIED'], default: 'UNVERIFIED' },
   verificationMethod: { type: String, default: null },
   matchScore: { type: Number, default: null },

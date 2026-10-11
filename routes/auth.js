@@ -1,12 +1,45 @@
 const express = require('express');
 const router = express.Router();
+const crypto = require('crypto');
 const bcrypt = require('bcryptjs');
 const asyncHandler = require('express-async-handler');
 const User = require('../models/User');
 const { signToken, verifyToken } = require('../config/jwt');
+const { protect } = require('../middleware/auth');
 const { createRateLimiter } = require('../middleware/rateLimiter');
 const twilio = require('twilio');
 const nodemailer = require('nodemailer');
+
+/**
+ * Creates and stores a fresh session ID for the user,
+ * broadcasts instant session invalidation events to any previously connected sockets for this user,
+ * and signs a JWT containing the user ID and the active session ID.
+ */
+async function issueUserSession(user, req) {
+  const sessionId = crypto.randomBytes(16).toString('hex');
+  user.currentSessionId = sessionId;
+  user.lastLoginAt = new Date();
+  await user.save();
+
+  try {
+    const io = req?.app?.get ? req.app.get('io') : null;
+    if (io) {
+      const uIdStr = user._id.toString();
+      io.to(uIdStr).emit('session_invalidated', {
+        reason: 'NEW_DEVICE_LOGIN',
+        message: 'You have been logged out because your account was logged in from another device.'
+      });
+      io.to(uIdStr).emit('force_logout', {
+        reason: 'NEW_DEVICE_LOGIN',
+        message: 'You have been logged out because your account was logged in from another device.'
+      });
+    }
+  } catch (err) {
+    console.error('[Session Invalidation Socket Error]', err?.message);
+  }
+
+  return signToken({ id: user._id, sessionId });
+}
 
 // Rate Limiters for sensitive endpoints
 const otpSendLimiter = createRateLimiter({
@@ -325,7 +358,7 @@ router.post('/verify-email-otp', otpVerifyLimiter, asyncHandler(async (req, res)
   user.emailOtpFailedAttempts = 0;
   await user.save();
 
-  const token = signToken({ id: user._id });
+  const token = await issueUserSession(user, req);
   const userResponse = user.toObject();
   userResponse.id = user._id.toString();
 
@@ -348,7 +381,7 @@ router.post('/register', loginLimiter, asyncHandler(async (req, res) => {
   const salt = await bcrypt.genSalt(10);
   const hashed = await bcrypt.hash(password, salt);
   const user = await User.create({ name: name.trim(), email: cleanEmail, password: hashed });
-  const token = signToken({ id: user._id });
+  const token = await issueUserSession(user, req);
   const userResponse = user.toObject();
   userResponse.id = user._id.toString();
   res.json({ token, user: userResponse });
@@ -374,7 +407,7 @@ router.post('/login', loginLimiter, asyncHandler(async (req, res) => {
     throw new Error('Your account has been suspended by administration.');
   }
 
-  const token = signToken({ id: user._id });
+  const token = await issueUserSession(user, req);
   const userResponse = user.toObject();
   userResponse.id = user._id.toString();
   res.json({ token, user: userResponse });
@@ -470,7 +503,7 @@ router.post('/google', asyncHandler(async (req, res) => {
     throw new Error('Your account has been suspended by administration.');
   }
 
-  const token = signToken({ id: user._id });
+  const token = await issueUserSession(user, req);
   const userResponse = user.toObject();
   userResponse.id = user._id.toString();
   res.json({ token, user: userResponse });
@@ -516,7 +549,7 @@ router.post('/apple', asyncHandler(async (req, res) => {
     throw new Error('Your account has been suspended by administration.');
   }
 
-  const token = signToken({ id: user._id });
+  const token = await issueUserSession(user, req);
   const userResponse = user.toObject();
   userResponse.id = user._id.toString();
   res.json({ token, user: userResponse });
@@ -740,7 +773,7 @@ router.post('/verify-otp', otpVerifyLimiter, asyncHandler(async (req, res) => {
     throw new Error('Your account has been suspended by administration.');
   }
 
-  const token = signToken({ id: user._id });
+  const token = await issueUserSession(user, req);
 
   const userResponse = user.toObject();
   userResponse.id = user._id.toString();
@@ -849,7 +882,7 @@ router.post('/reset-password', otpVerifyLimiter, asyncHandler(async (req, res) =
   user.emailVerified = true;
   await user.save();
 
-  const token = signToken({ id: user._id });
+  const token = await issueUserSession(user, req);
   const userResponse = user.toObject();
   userResponse.id = user._id.toString();
   delete userResponse.password;
@@ -865,6 +898,15 @@ router.post('/reset-password', otpVerifyLimiter, asyncHandler(async (req, res) =
     token,
     user: userResponse,
   });
+}));
+
+// ── POST /api/auth/logout: Explicit session termination ──────────────────────
+router.post('/logout', protect, asyncHandler(async (req, res) => {
+  if (req.user) {
+    req.user.currentSessionId = null;
+    await req.user.save();
+  }
+  res.json({ success: true, message: 'Logged out successfully' });
 }));
 
 module.exports = router;

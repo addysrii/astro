@@ -145,6 +145,7 @@ async function calculateVedicBirthChart(userData) {
   let lagnaNakshatra = null;
   let lagnaNakshatraPada = null;
   let lagnaLord = null;
+  let lagnaMeta = null;
 
   if (hasExactBirthTime) {
     const gast = Astronomy.SiderealTime(astronomyTime) * 15.0; // degrees
@@ -175,7 +176,7 @@ async function calculateVedicBirthChart(userData) {
     lagnaNakshatra = NAKSHATRAS[lagnaNakIdx];
     lagnaNakshatraPada = Math.floor(lagnaNakRem / ((360 / 27) / 4)) + 1;
 
-    const lagnaMeta = RASHIS[lagnaIndex] || RASHIS[0];
+    lagnaMeta = RASHIS[lagnaIndex] || RASHIS[0];
     lagnaLord = lagnaMeta.swami;
     lagnaStr = `${lagnaMeta.name} (${lagnaMeta.english})`;
   }
@@ -408,7 +409,22 @@ async function calculateVedicBirthChart(userData) {
     lagnaDegreeFormatted,
     lagnaNakshatra,
     lagnaNakshatraPada,
-    lagnaLord,
+    suryaSymbol: suryaMeta.symbol,
+    suryaTattva: suryaMeta.tattva,
+    suryaLord: suryaMeta.swami,
+    chandraSymbol: chandraMeta.symbol,
+    chandraTattva: chandraMeta.tattva,
+    chandraLord: chandraMeta.swami,
+    lagnaSymbol: (hasExactBirthTime && lagnaMeta) ? lagnaMeta.symbol : 'ASC',
+    lagnaTattva: (hasExactBirthTime && lagnaMeta) ? lagnaMeta.tattva : 'Agni (Fire)',
+    westernSunSign: RASHIS[Math.floor(sunTropical / 30) % 12]?.english || 'Aquarius',
+    westernSunSymbol: RASHIS[Math.floor(sunTropical / 30) % 12]?.symbol || '♒︎',
+    westernSunData: {
+      name: RASHIS[Math.floor(sunTropical / 30) % 12]?.english || 'Aquarius',
+      symbol: RASHIS[Math.floor(sunTropical / 30) % 12]?.symbol || '♒︎',
+      tattva: RASHIS[Math.floor(sunTropical / 30) % 12]?.tattva || 'Vayu (Air)',
+      longitude: Math.round(sunTropical * 1000) / 1000,
+    },
     rashiSwami: chandraMeta.swami,
     tattva: chandraMeta.tattva,
     symbol: chandraMeta.symbol,

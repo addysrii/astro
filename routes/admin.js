@@ -44,7 +44,7 @@ const ADMIN_SECRET = process.env.ADMIN_SECRET || 'aura_admin_secure_jwt_secret_t
 
 const adminLoginLimiter = createRateLimiter({
   windowMs: 15 * 60 * 1000,
-  max: 5,
+  max: 50,
   message: 'Too many admin login attempts. Please wait 15 minutes.'
 });
 
@@ -85,6 +85,8 @@ const adminProtect = (req, res, next) => {
     token = authHeader.split(' ')[1];
   } else if (authHeader) {
     token = authHeader;
+  } else if (req.query && req.query.token) {
+    token = req.query.token;
   }
 
   if (!token) {
@@ -417,19 +419,20 @@ router.post('/broadcast', asyncHandler(async (req, res) => {
     throw new Error('Title and body are required for broadcast');
   }
 
-  const query = {
-    notifMarketing: { $ne: false } // Respect user preference
-  };
+  const query = {};
 
   if (targetGender && targetGender !== 'all') {
-    query.gender = targetGender;
+    query.gender = new RegExp(`^${targetGender}$`, 'i');
   }
 
   if (targetTier && targetTier !== 'all') {
-    query.subscriptionTier = targetTier;
+    query.$or = [
+      { tier: new RegExp(`^${targetTier}$`, 'i') },
+      { subscriptionTier: new RegExp(`^${targetTier}$`, 'i') }
+    ];
   }
 
-  if (targetCity) {
+  if (targetCity && targetCity.trim()) {
     query.location = { $regex: targetCity.trim(), $options: 'i' };
   }
 
@@ -441,32 +444,40 @@ router.post('/broadcast', asyncHandler(async (req, res) => {
 
   console.log(`[Admin Campaign] Broadcasting "${title}" to ${targetUsers.length} users...`);
 
-  // 1. Dual delivery: Create in-app notifications and emit live socket events
-  const io = req.app.get('io');
-  const inAppPromises = targetUsers.map(async (u) => {
-    try {
-      const notif = await Notification.create({
-        recipient: u._id,
-        type: 'marketing',
-        title,
-        body,
-        data: { screen }
-      });
-      if (io) {
-        io.to(u._id.toString()).emit('notification', notif);
-        io.to(u._id.toString()).emit('new_notification', notif);
-        console.log(`[Admin Campaign] Emitted socket notification to user room ${u._id}`);
-      }
-    } catch (e) {
-      console.error('[Admin Campaign Error]', e.message);
-    }
-  });
+  // 1. Dual delivery: Create in-app notifications via fast batch insertMany
+  const now = new Date();
+  const notifDocs = targetUsers.map(u => ({
+    recipient: u._id,
+    type: 'marketing',
+    title,
+    body,
+    data: { screen },
+    isRead: false,
+    createdAt: now
+  }));
 
-  // Execute in-app creation non-blocking
-  Promise.all(inAppPromises).catch(err => console.error('[Campaign InApp Error]', err.message));
+  const NOTIF_CHUNK = 500;
+  for (let i = 0; i < notifDocs.length; i += NOTIF_CHUNK) {
+    const chunk = notifDocs.slice(i, i + NOTIF_CHUNK);
+    await Notification.insertMany(chunk, { ordered: false }).catch(err => {
+      console.error('[Admin Campaign InApp Error]', err.message);
+    });
+  }
+
+  // Live Socket emission
+  const io = req.app.get('io');
+  if (io) {
+    io.emit('new_notification', {
+      type: 'marketing',
+      title,
+      body,
+      data: { screen },
+      createdAt: now
+    });
+  }
 
   // 2. Filter users with push tokens and dispatch to Expo Push Gateway
-  const pushUsers = targetUsers.filter(u => u.pushToken && typeof u.pushToken === 'string');
+  const pushUsers = targetUsers.filter(u => u.pushToken && typeof u.pushToken === 'string' && u.pushToken.startsWith('ExponentPushToken['));
   const pushMessages = pushUsers.map(u => ({
     to: u.pushToken,
     sound: 'default',
@@ -638,6 +649,28 @@ router.post('/users/:id/send-push', asyncHandler(async (req, res) => {
     message: pushSent ? `Push notification delivered to ${user.name}!` : `In-app notification saved (No registered push token found for user).`,
     pushSent
   });
+}));
+
+// ── GET /api/admin/matchmaker/users: Search or List Users for Matchmaker Pairing ───
+router.get('/matchmaker/users', asyncHandler(async (req, res) => {
+  const { search, limit = 150 } = req.query;
+  const filter = {};
+  if (search && search.trim()) {
+    const s = search.trim();
+    filter.$or = [
+      { name: { $regex: s, $options: 'i' } },
+      { phone: { $regex: s, $options: 'i' } },
+      { email: { $regex: s, $options: 'i' } },
+      { location: { $regex: s, $options: 'i' } },
+      { birthCity: { $regex: s, $options: 'i' } }
+    ];
+  }
+  const users = await User.find(filter)
+    .select('_id name phone email gender location birthCity photos tier subscriptionTier isVerified')
+    .sort({ createdAt: -1 })
+    .limit(parseInt(limit, 10) || 150);
+
+  res.json({ success: true, users });
 }));
 
 // ── POST /api/admin/matchmaker: Instantly Pair Any Two Users ─────────────────
@@ -943,6 +976,17 @@ router.put('/config', asyncHandler(async (req, res) => {
     details: req.body,
     req,
   });
+
+  const io = req.app.get('io');
+  if (io) {
+    io.emit('app_config_updated', {
+      maintenanceMode: config.maintenanceMode,
+      maintenanceMessage: config.maintenanceMessage,
+      announcementBanner: config.announcementBanner,
+      forceUpdate: config.forceUpdate,
+      updateMessage: config.updateMessage,
+    });
+  }
 
   res.json({ success: true, message: 'App configuration updated successfully', config });
 }));

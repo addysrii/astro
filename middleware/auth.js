@@ -23,6 +23,13 @@ const protect = asyncHandler(async (req, res, next) => {
       res.status(403);
       throw new Error('Your account has been suspended by administration.');
     }
+    // Single-device session validation:
+    // If user has an active session ID recorded and the token has a different (or missing) session ID,
+    // reject with 401 so the previous device is logged out automatically.
+    if (user.currentSessionId && (!decoded.sessionId || user.currentSessionId !== decoded.sessionId)) {
+      res.status(401);
+      throw new Error('You have been logged out because your account was logged in from another device.');
+    }
     req.user = user;
     next();
   } catch (err) {

@@ -610,7 +610,7 @@ router.get('/recommendations', protect, asyncHandler(async (req, res) => {
 
   if (maxDistance) {
     const maxDistVal = parseFloat(maxDistance);
-    if (!isNaN(maxDistVal) && maxDistVal < 100) {
+    if (!isNaN(maxDistVal) && maxDistVal < 500) {
       suggestions = suggestions.filter(s => s.distanceKm <= maxDistVal);
     }
   }
