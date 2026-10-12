@@ -2,10 +2,11 @@ const express = require('express');
 const router = express.Router();
 const asyncHandler = require('express-async-handler');
 const User = require('../models/User');
+const Notification = require('../models/Notification');
 const { protect } = require('../middleware/auth');
 const { getZodiacSign } = require('../utils/astrology');
-
 const { getUserTierPermissions } = require('../utils/tierLimits');
+const { generateUniqueReferralCode } = require('../utils/referral');
 
 router.get('/me', protect, asyncHandler(async (req, res) => {
   const user = await User.findById(req.user._id).select('-password');
@@ -37,17 +38,29 @@ router.get('/me', protect, asyncHandler(async (req, res) => {
     user.lastRewindResetDate = now;
   }
 
+  // 4. Ensure user has a unique referral code
+  if (!user.referralCode) {
+    user.referralCode = await generateUniqueReferralCode(user.name);
+  }
+
   if (user.isModified()) {
     await user.save();
   }
 
   const permissions = getUserTierPermissions(user);
   const userObj = user.toObject();
-  userObj.likesRemaining = permissions.dailySwipes === Infinity ? 'Unlimited' : Math.max(0, permissions.dailySwipes - user.dailyLikesCount);
-  userObj.superLikesRemaining = permissions.superLikesPerWeek === Infinity ? 'Unlimited' : Math.max(0, permissions.superLikesPerWeek - user.weeklySuperLikesCount);
+  const bonusSwipes = user.bonusLikes || 0;
+  const bonusSuperLikes = user.bonusSuperLikes || 0;
+  userObj.likesRemaining = permissions.dailySwipes === Infinity ? 'Unlimited' : Math.max(0, (permissions.dailySwipes + bonusSwipes) - user.dailyLikesCount);
+  userObj.superLikesRemaining = permissions.superLikesPerWeek === Infinity ? 'Unlimited' : Math.max(0, (permissions.superLikesPerWeek + bonusSuperLikes) - user.weeklySuperLikesCount);
   userObj.rewindsRemaining = permissions.rewindsPerDay === Infinity ? 'Unlimited' : Math.max(0, permissions.rewindsPerDay - user.dailyRewindsCount);
   userObj.missHeartsQuestionsRemaining = permissions.missHeartsQuestions === Infinity ? 'Unlimited' : Math.max(0, permissions.missHeartsQuestions - (user.missHeartsQuestionsCount || 0));
   userObj.missHeartsQuestionsCount = user.missHeartsQuestionsCount || 0;
+  userObj.bonusLikes = bonusSwipes;
+  userObj.bonusSuperLikes = bonusSuperLikes;
+  userObj.referralCode = user.referralCode;
+  userObj.referralsCount = user.referralsCount || 0;
+  userObj.hasAppliedReferral = Boolean(user.referredBy);
 
   res.json(userObj);
 }));
@@ -219,6 +232,35 @@ router.put('/me', protect, asyncHandler(async (req, res) => {
         }
       }
       updates.passes = validPassIds;
+    }
+  }
+
+  // ── Referral Code processing on profile update (e.g. Onboarding) ───────────
+  if (req.body.referralCode && typeof req.body.referralCode === 'string') {
+    const cleanRef = req.body.referralCode.trim().toUpperCase();
+    if (!existingUser.referredBy && cleanRef !== existingUser.referralCode) {
+      const referrer = await User.findOne({ referralCode: cleanRef });
+      if (referrer && !referrer._id.equals(existingUser._id)) {
+        updates.referredBy = referrer._id;
+        updates.bonusSuperLikes = (existingUser.bonusSuperLikes || 0) + 3;
+        updates.bonusLikes = (existingUser.bonusLikes || 0) + 10;
+
+        referrer.referralsCount = (referrer.referralsCount || 0) + 1;
+        referrer.bonusSuperLikes = (referrer.bonusSuperLikes || 0) + 3;
+        referrer.bonusLikes = (referrer.bonusLikes || 0) + 10;
+        await referrer.save();
+
+        try {
+          await Notification.create({
+            recipient: referrer._id,
+            sender: existingUser._id,
+            type: 'system',
+            title: '🎁 Referral Bonus Unlocked!',
+            body: `${existingUser.name || 'A friend'} joined using your code ${cleanRef}! You received +3 Super Likes & +10 Swipes.`,
+            data: { type: 'referral_reward', refereeId: existingUser._id }
+          });
+        } catch (_) {}
+      }
     }
   }
 
@@ -1078,6 +1120,128 @@ router.get('/:id', protect, asyncHandler(async (req, res) => {
   delete targetUser.phone;
 
   res.json(targetUser);
+}));
+
+/**
+ * POST /api/users/referral/apply
+ * Validates and applies a friend's referral code.
+ * Grants rewards (+3 Super Likes, +10 Swipes) to both referrer and referee.
+ */
+router.post('/referral/apply', protect, asyncHandler(async (req, res) => {
+  const { code } = req.body;
+  if (!code || typeof code !== 'string') {
+    return res.status(400).json({ success: false, message: 'Referral code is required.' });
+  }
+
+  const cleanCode = code.trim().toUpperCase();
+  const currentUser = await User.findById(req.user._id);
+  if (!currentUser) {
+    return res.status(404).json({ success: false, message: 'User not found.' });
+  }
+
+  if (currentUser.referredBy) {
+    return res.status(400).json({
+      success: false,
+      message: 'You have already applied a referral code.'
+    });
+  }
+
+  if (currentUser.referralCode && currentUser.referralCode === cleanCode) {
+    return res.status(400).json({
+      success: false,
+      message: 'You cannot use your own referral code.'
+    });
+  }
+
+  const referrer = await User.findOne({ referralCode: cleanCode });
+  if (!referrer) {
+    return res.status(404).json({
+      success: false,
+      message: 'Invalid referral code. Please verify the code and try again.'
+    });
+  }
+
+  if (referrer._id.equals(currentUser._id)) {
+    return res.status(400).json({
+      success: false,
+      message: 'You cannot use your own referral code.'
+    });
+  }
+
+  // 1. Credit Referee (Current User)
+  currentUser.referredBy = referrer._id;
+  currentUser.bonusSuperLikes = (currentUser.bonusSuperLikes || 0) + 3;
+  currentUser.bonusLikes = (currentUser.bonusLikes || 0) + 10;
+  await currentUser.save();
+
+  // 2. Credit Referrer
+  referrer.referralsCount = (referrer.referralsCount || 0) + 1;
+  referrer.bonusSuperLikes = (referrer.bonusSuperLikes || 0) + 3;
+  referrer.bonusLikes = (referrer.bonusLikes || 0) + 10;
+  await referrer.save();
+
+  // 3. Create Notification for Referrer
+  try {
+    await Notification.create({
+      recipient: referrer._id,
+      sender: currentUser._id,
+      type: 'system',
+      title: '🎁 Referral Bonus Unlocked!',
+      body: `${currentUser.name || 'A friend'} joined using your code ${cleanCode}! You received +3 Super Likes and +10 extra Swipes.`,
+      data: { type: 'referral_reward', refereeId: currentUser._id }
+    });
+  } catch (notifErr) {
+    console.error('[Referral Notification Error]:', notifErr.message);
+  }
+
+  // 4. Realtime Socket Notification to Referrer if connected
+  try {
+    const io = req.app.get('io');
+    if (io) {
+      io.to(referrer._id.toString()).emit('referral_reward', {
+        title: '🎁 Referral Bonus Unlocked!',
+        message: `${currentUser.name || 'A friend'} joined using your code ${cleanCode}! You received +3 Super Likes & +10 Swipes.`,
+        bonusSuperLikes: referrer.bonusSuperLikes,
+        bonusLikes: referrer.bonusLikes,
+        referralsCount: referrer.referralsCount
+      });
+    }
+  } catch (socketErr) {
+    console.error('[Referral Socket Error]:', socketErr.message);
+  }
+
+  res.json({
+    success: true,
+    message: '🎉 Referral code applied! You unlocked 3 bonus Super Likes & 10 extra Swipes.',
+    bonusSuperLikes: currentUser.bonusSuperLikes,
+    bonusLikes: currentUser.bonusLikes,
+    referrerName: referrer.name || 'Your friend'
+  });
+}));
+
+/**
+ * GET /api/users/referral/info
+ * Returns current user's referral code, count of invited friends, and rewards.
+ */
+router.get('/referral/info', protect, asyncHandler(async (req, res) => {
+  const user = await User.findById(req.user._id).select('name referralCode referralsCount bonusSuperLikes bonusLikes referredBy');
+  if (!user) {
+    return res.status(404).json({ success: false, message: 'User not found.' });
+  }
+
+  if (!user.referralCode) {
+    user.referralCode = await generateUniqueReferralCode(user.name);
+    await user.save();
+  }
+
+  res.json({
+    success: true,
+    referralCode: user.referralCode,
+    referralsCount: user.referralsCount || 0,
+    bonusSuperLikes: user.bonusSuperLikes || 0,
+    bonusLikes: user.bonusLikes || 0,
+    hasAppliedReferral: Boolean(user.referredBy)
+  });
 }));
 
 module.exports = router;

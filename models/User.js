@@ -98,6 +98,11 @@ const userSchema = new mongoose.Schema({
   verificationSessionId: { type: String, default: null },
   verificationVersion: { type: String, default: null },
   ageVerified: { type: Boolean, default: false },
+  referralCode: { type: String, unique: true, sparse: true, uppercase: true, trim: true },
+  referredBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User', default: null },
+  referralsCount: { type: Number, default: 0 },
+  bonusSuperLikes: { type: Number, default: 0 },
+  bonusLikes: { type: Number, default: 0 },
   tier: { type: String, default: 'Free' }, // Free, Premium, Elite, Platinum, Black, Infinite, Forever, Business, Travel
   videoIntro: { type: String },
   voiceIntro: { type: String },
@@ -156,10 +161,19 @@ const userSchema = new mongoose.Schema({
   createdAt: { type: Date, default: Date.now }
 });
 
+userSchema.index({ referralCode: 1 });
 userSchema.index({ gender: 1, isVerified: 1 });
 userSchema.index({ likes: 1 });
 userSchema.index({ passes: 1 });
 userSchema.index({ blockedUsers: 1 });
+
+userSchema.pre('save', async function (next) {
+  if (!this.referralCode) {
+    const { generateUniqueReferralCode } = require('../utils/referral');
+    this.referralCode = await generateUniqueReferralCode(this.name);
+  }
+  next();
+});
 
 const sanitizeUserObject = (doc, ret) => {
   delete ret.password;

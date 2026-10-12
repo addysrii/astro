@@ -726,7 +726,7 @@ router.post('/like', protect, asyncHandler(async (req, res) => {
 
   const { getUserTierPermissions } = require('../utils/tierLimits');
   const [currentUser, targetUser, existingMatch] = await Promise.all([
-    User.findById(req.user._id).select('isPaused tier planSelected isPremium dailyLikesCount lastLikeResetDate likes name zodiacSign moonSign dob vedicChart').lean(),
+    User.findById(req.user._id).select('isPaused tier planSelected isPremium dailyLikesCount lastLikeResetDate likes name zodiacSign moonSign dob vedicChart bonusLikes bonusSuperLikes').lean(),
     User.findById(targetUserId).select('likes name isPaused zodiacSign moonSign dob vedicChart').lean(),
     Match.findOne({ users: { $all: [req.user._id, targetUserId] } }).lean()
   ]);
@@ -768,12 +768,14 @@ router.post('/like', protect, asyncHandler(async (req, res) => {
     currentUser.lastLikeResetDate = now;
   }
 
-  if (currentUser.dailyLikesCount >= permissions.dailySwipes) {
+  const totalDailySwipes = permissions.dailySwipes === Infinity ? Infinity : (permissions.dailySwipes + (currentUser.bonusLikes || 0));
+
+  if (currentUser.dailyLikesCount >= totalDailySwipes) {
     return res.status(403).json({
       limitReached: true,
-      message: `You have reached your daily limit of ${permissions.dailySwipes} likes. Upgrade to Premium for Unlimited Swipes!`,
+      message: `You have reached your daily limit of ${totalDailySwipes} likes. Upgrade or refer friends for more Swipes!`,
       tierRequired: 'Premium',
-      dailyLimit: permissions.dailySwipes,
+      dailyLimit: totalDailySwipes,
       usedToday: currentUser.dailyLikesCount
     });
   }
@@ -898,12 +900,14 @@ router.post('/superlike', protect, asyncHandler(async (req, res) => {
     currentUser.lastSuperLikeResetDate = now;
   }
 
-  if (currentUser.weeklySuperLikesCount >= permissions.superLikesPerWeek) {
+  const totalSuperLikesAllowed = permissions.superLikesPerWeek === Infinity ? Infinity : (permissions.superLikesPerWeek + (currentUser.bonusSuperLikes || 0));
+
+  if (currentUser.weeklySuperLikesCount >= totalSuperLikesAllowed) {
     return res.status(403).json({
       limitReached: true,
-      message: `You have used your ${permissions.superLikesPerWeek} Super Likes for this week. Upgrade to get more Super Likes!`,
+      message: `You have used your ${totalSuperLikesAllowed} Super Likes for this week. Upgrade or refer friends to get more Super Likes!`,
       tierRequired: permissions.tierName === 'Free' ? 'Premium' : 'Platinum',
-      weeklyLimit: permissions.superLikesPerWeek,
+      weeklyLimit: totalSuperLikesAllowed,
       usedThisWeek: currentUser.weeklySuperLikesCount
     });
   }
