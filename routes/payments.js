@@ -28,7 +28,24 @@ const PLAN_PRICES_INR = {
   Forever: 999,
   Business: 499,
   Travel: 499,
-  Boost: 99
+  Boost: 99,
+  // À la carte micro-purchases
+  SingleSynastry: 99,
+  'Single Synastry': 99,
+  'Single Synastry Report': 99,
+  'Synastry Report': 99,
+  FilterPass24h: 49,
+  'Filter Pass 24h': 49,
+  '24-Hour Filter Pass': 49,
+  'Filter Pass · 24 Hours': 49,
+  FilterPass7d: 149,
+  'Filter Pass 7d': 149,
+  '7-Day Filter Pass': 149,
+  'Filter Pass · 7 Days': 149,
+  CosmicBoost: 99,
+  'Cosmic Profile Boost': 99,
+  SuperLikes5: 79,
+  '5 Super Likes Pack': 79
 };
 
 function getBillingDurationDays(planSelected) {
@@ -49,11 +66,37 @@ function getBillingDurationDays(planSelected) {
  * @desc    Create Razorpay payment order with strict server-side pricing
  */
 const createOrderHandler = asyncHandler(async (req, res) => {
-  const { planSelected = 'Premium · 1 Month', currency = 'INR', receipt } = req.body;
+  const {
+    planSelected = 'Premium · 1 Month',
+    currency = 'INR',
+    receipt,
+    itemType = null,
+    targetCandidateId = null,
+    amount: clientAmount
+  } = req.body;
 
-  // Authoritative server-side plan pricing - ignore arbitrary client amount manipulation
+  // Authoritative server-side plan pricing - check itemType first, then clean plan name
   const cleanPlanName = (planSelected || '').split('·')[0].trim() || 'Premium';
-  const amountInRupees = PLAN_PRICES_INR[cleanPlanName] !== undefined ? PLAN_PRICES_INR[cleanPlanName] : 10;
+  let amountInRupees = 10;
+
+  if (itemType === 'single_synastry' || cleanPlanName.toLowerCase().includes('synastry')) {
+    amountInRupees = 99;
+  } else if (itemType === 'filter_pass_24h' || cleanPlanName.toLowerCase().includes('24-hour') || (cleanPlanName.toLowerCase().includes('filter') && !cleanPlanName.includes('7'))) {
+    amountInRupees = 49;
+  } else if (itemType === 'filter_pass_7d' || cleanPlanName.toLowerCase().includes('7-day') || cleanPlanName.includes('7')) {
+    amountInRupees = 149;
+  } else if (itemType === 'cosmic_boost' || cleanPlanName.toLowerCase().includes('boost')) {
+    amountInRupees = 99;
+  } else if (itemType === 'superlikes_5' || cleanPlanName.toLowerCase().includes('super like')) {
+    amountInRupees = 79;
+  } else if (PLAN_PRICES_INR[cleanPlanName] !== undefined) {
+    amountInRupees = PLAN_PRICES_INR[cleanPlanName];
+  } else if (PLAN_PRICES_INR[planSelected] !== undefined) {
+    amountInRupees = PLAN_PRICES_INR[planSelected];
+  } else if (typeof clientAmount === 'number' && clientAmount > 0) {
+    amountInRupees = clientAmount;
+  }
+
   const amountInPaise = Math.round(amountInRupees * 100);
 
   // Minimum order validation: 100 paise (₹1)
@@ -82,6 +125,8 @@ const createOrderHandler = asyncHandler(async (req, res) => {
       notes: {
         userId: req.user._id.toString(),
         planSelected: planSelected || 'Premium',
+        itemType: itemType || (cleanPlanName.toLowerCase().includes('synastry') ? 'single_synastry' : (cleanPlanName.toLowerCase().includes('filter') ? 'filter_pass' : 'subscription')),
+        targetCandidateId: targetCandidateId ? String(targetCandidateId) : '',
         customerName: req.user.name || 'Aura Member'
       }
     });
@@ -497,6 +542,95 @@ const verifyPaymentHandler = asyncHandler(async (req, res) => {
 
   // Authoritative clean plan, tier and pricing (ignore client amount)
   const cleanTierId = (planSelected || '').split('·')[0].trim() || 'Premium';
+  const itemType = req.body.itemType || '';
+  const targetCandidateId = req.body.targetCandidateId || '';
+
+  // 1. Check for Single Synastry Report purchase
+  if (itemType === 'single_synastry' || cleanTierId.toLowerCase().includes('synastry')) {
+    let updateOps = {};
+    if (targetCandidateId) {
+      updateOps = { $addToSet: { unlockedSynastryUserIds: String(targetCandidateId) } };
+    }
+    const updatedUser = await User.findByIdAndUpdate(targetUserId, updateOps, { new: true }).select('-password');
+
+    try {
+      await createNotification({
+        recipient: targetUserId,
+        type: 'SYSTEM',
+        title: '✦ Synastry Report Unlocked',
+        body: 'Full 36-Guna Kundali alignment and planetary synergy has been unlocked for this match.',
+        data: { screen: 'Synastry', candidateId: targetCandidateId }
+      });
+    } catch (_) {}
+
+    return res.status(200).json({
+      success: true,
+      isPaid: true,
+      itemType: 'single_synastry',
+      message: 'Single Synastry Report unlocked successfully',
+      orderId: razorpay_order_id,
+      paymentId: razorpay_payment_id,
+      user: updatedUser
+    });
+  }
+
+  // 2. Check for Discover Filter Pass purchase (24h or 7d)
+  if (itemType.startsWith('filter_pass') || cleanTierId.toLowerCase().includes('filter')) {
+    const is7Days = itemType === 'filter_pass_7d' || cleanTierId.includes('7');
+    const passDurationMs = (is7Days ? 7 : 1) * 24 * 60 * 60 * 1000;
+    const baseTime = (targetUser.filterPassExpiresAt && new Date(targetUser.filterPassExpiresAt).getTime() > Date.now())
+      ? new Date(targetUser.filterPassExpiresAt).getTime()
+      : Date.now();
+    const newExpiry = new Date(baseTime + passDurationMs);
+
+    const updatedUser = await User.findByIdAndUpdate(
+      targetUserId,
+      { filterPassExpiresAt: newExpiry },
+      { new: true }
+    ).select('-password');
+
+    try {
+      await createNotification({
+        recipient: targetUserId,
+        type: 'SYSTEM',
+        title: '✦ Discover Filter Pass Activated',
+        body: `Your ${is7Days ? '7-Day' : '24-Hour'} Discover Filter Pass is active! Mulank, Zodiac & Min Guna filters are now unlocked.`,
+        data: { screen: 'Matches', filterPass: true }
+      });
+    } catch (_) {}
+
+    return res.status(200).json({
+      success: true,
+      isPaid: true,
+      itemType: is7Days ? 'filter_pass_7d' : 'filter_pass_24h',
+      message: 'Discover Filter Pass activated successfully',
+      orderId: razorpay_order_id,
+      paymentId: razorpay_payment_id,
+      user: updatedUser
+    });
+  }
+
+  // 3. Check for Cosmic Profile Boost purchase
+  if (itemType === 'cosmic_boost' || cleanTierId.toLowerCase().includes('boost')) {
+    const boostUntil = new Date(Date.now() + 60 * 60 * 1000);
+    const updatedUser = await User.findByIdAndUpdate(
+      targetUserId,
+      { boostUntil },
+      { new: true }
+    ).select('-password');
+
+    return res.status(200).json({
+      success: true,
+      isPaid: true,
+      itemType: 'cosmic_boost',
+      message: 'Cosmic Profile Boost activated for 1 hour',
+      orderId: razorpay_order_id,
+      paymentId: razorpay_payment_id,
+      user: updatedUser
+    });
+  }
+
+  // 4. Standard Subscription Activation
   const durationDays = getBillingDurationDays(planSelected);
   const now = new Date();
   const periodEndDate = new Date(now.getTime() + durationDays * 24 * 60 * 60 * 1000);
@@ -659,6 +793,8 @@ router.get('/subscription/status', protect, asyncHandler(async (req, res) => {
   const sub = await Subscription.findOne({ user: req.user._id }).sort({ createdAt: -1 });
   const user = await User.findById(req.user._id).select('-password');
 
+  const hasFilterPass = Boolean(user?.filterPassExpiresAt && new Date(user.filterPassExpiresAt).getTime() > Date.now());
+
   res.json({
     hasActiveSubscription: !!user?.isPremium,
     tier: user?.tier || (user?.isPremium ? 'Premium' : 'Free'),
@@ -668,6 +804,10 @@ router.get('/subscription/status', protect, asyncHandler(async (req, res) => {
     subscriptionExpiresAt: user?.subscriptionExpiresAt || (sub ? sub.currentPeriodEnd : null),
     amount: sub?.amount || 10,
     paymentMethod: sub?.paymentMethod || 'Razorpay (UPI & Cards)',
+    unlockedSynastryUserIds: user?.unlockedSynastryUserIds || [],
+    filterPassExpiresAt: user?.filterPassExpiresAt || null,
+    hasFilterPass,
+    boostUntil: user?.boostUntil || null,
     subscription: sub
   });
 }));

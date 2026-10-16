@@ -599,7 +599,7 @@ router.get('/recommendations', protect, asyncHandler(async (req, res) => {
 
   const hasUserAppliedFilters = Boolean(interests || maxDistance || heightMin || heightMax || mulank || sign || zodiacSign || minGunas);
 
-  // Filter by Free Filters: Interest, Distance, Height
+  // Filter by Free Lifestyle Filters: Interest, Distance
   if (interests) {
     const requiredInterests = interests.split(',').map(i => i.trim().toLowerCase());
     suggestions = suggestions.filter(s => {
@@ -615,50 +615,59 @@ router.get('/recommendations', protect, asyncHandler(async (req, res) => {
     }
   }
 
-  if (heightMin || heightMax) {
-    const parseHeightCm = (hStr) => {
-      if (!hStr) return 165;
-      const num = parseInt(hStr.replace(/[^0-9]/g, ''), 10);
-      if (isNaN(num)) return 165;
-      if (num < 10) {
-        return Math.round(num * 30.48);
-      }
-      return num;
-    };
-    const minH = heightMin ? parseInt(heightMin, 10) : 0;
-    const maxH = heightMax ? parseInt(heightMax, 10) : 250;
-    suggestions = suggestions.filter(s => {
-      const candidateH = parseHeightCm(s.user.height);
-      return candidateH >= minH && candidateH <= maxH;
-    });
-  }
+  // Filter by VIP / Advanced Filters (Requires Subscription or Filter Pass):
+  // 1. Stature & Stance (Height)
+  // 2. Mulank (Numerology)
+  // 3. Chandra Rashi (Vedic Moon Sign)
+  // 4. Min 36 Guna Ashtakoot Score
+  const { canUseAdvancedFilters } = require('../utils/tierLimits');
+  const userHasAdvancedFilters = canUseAdvancedFilters(currentUser);
 
-  // Filter by Paid Filters: Mulank, Sign, Min Gunas
-  if (mulank) {
-    const targetMulank = parseInt(mulank, 10);
-    const { getMulank } = require('../utils/numerology');
-    if (!isNaN(targetMulank)) {
+  if (userHasAdvancedFilters) {
+    if (heightMin || heightMax) {
+      const parseHeightCm = (hStr) => {
+        if (!hStr) return 165;
+        const num = parseInt(hStr.replace(/[^0-9]/g, ''), 10);
+        if (isNaN(num)) return 165;
+        if (num < 10) {
+          return Math.round(num * 30.48);
+        }
+        return num;
+      };
+      const minH = heightMin ? parseInt(heightMin, 10) : 0;
+      const maxH = heightMax ? parseInt(heightMax, 10) : 250;
       suggestions = suggestions.filter(s => {
-        const cMulank = s.user.mulank || s.user.vedicChart?.mulank || (s.user.dob ? getMulank(s.user.dob) : null);
-        return Number(cMulank) === targetMulank;
+        const candidateH = parseHeightCm(s.user.height);
+        return candidateH >= minH && candidateH <= maxH;
       });
     }
-  }
 
-  const signFilter = sign || zodiacSign;
-  if (signFilter) {
-    const targetSigns = signFilter.split(',').map(s => s.trim().toLowerCase());
-    suggestions = suggestions.filter(s => {
-      const cSunSign = (s.user.zodiacSign || s.user.vedicChart?.suryaRashi || (s.user.dob ? resolveUserZodiac(s.user) : '') || '').toLowerCase();
-      const cMoonSign = (s.user.moonSign || s.user.vedicChart?.chandraRashi || '').toLowerCase();
-      return targetSigns.some(ts => cSunSign.includes(ts) || cMoonSign.includes(ts) || ts.includes(cSunSign) || ts.includes(cMoonSign));
-    });
-  }
+    if (mulank) {
+      const targetMulank = parseInt(mulank, 10);
+      const { getMulank } = require('../utils/numerology');
+      if (!isNaN(targetMulank)) {
+        suggestions = suggestions.filter(s => {
+          const cMulank = s.user.mulank || s.user.vedicChart?.mulank || (s.user.dob ? getMulank(s.user.dob) : null);
+          return Number(cMulank) === targetMulank;
+        });
+      }
+    }
 
-  if (minGunas) {
-    const targetGunas = parseFloat(minGunas);
-    if (!isNaN(targetGunas)) {
-      suggestions = suggestions.filter(s => (s.gunasMatched || 0) >= targetGunas);
+    const signFilter = sign || zodiacSign;
+    if (signFilter) {
+      const targetSigns = signFilter.split(',').map(s => s.trim().toLowerCase());
+      suggestions = suggestions.filter(s => {
+        const cSunSign = (s.user.zodiacSign || s.user.vedicChart?.suryaRashi || (s.user.dob ? resolveUserZodiac(s.user) : '') || '').toLowerCase();
+        const cMoonSign = (s.user.moonSign || s.user.vedicChart?.chandraRashi || '').toLowerCase();
+        return targetSigns.some(ts => cSunSign.includes(ts) || cMoonSign.includes(ts) || ts.includes(cSunSign) || ts.includes(cMoonSign));
+      });
+    }
+
+    if (minGunas) {
+      const targetGunas = parseFloat(minGunas);
+      if (!isNaN(targetGunas)) {
+        suggestions = suggestions.filter(s => (s.gunasMatched || 0) >= targetGunas);
+      }
     }
   }
 

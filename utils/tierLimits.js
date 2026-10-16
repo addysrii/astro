@@ -86,7 +86,90 @@ function getUserTierPermissions(user) {
   return TIER_LIMITS.Premium;
 }
 
+const A_LA_CARTE_PRODUCTS = {
+  SingleSynastry: {
+    id: 'single_synastry',
+    sku: 'aura_synastry_report_single',
+    title: 'Single Synastry Report',
+    price: 99,
+    type: 'one_time'
+  },
+  FilterPass24h: {
+    id: 'filter_pass_24h',
+    sku: 'aura_filter_pass_24h',
+    title: '24-Hour Discover Filter Pass',
+    price: 49,
+    durationHours: 24,
+    type: 'pass'
+  },
+  FilterPass7d: {
+    id: 'filter_pass_7d',
+    sku: 'aura_filter_pass_7d',
+    title: '7-Day Discover Filter Pass',
+    price: 149,
+    durationDays: 7,
+    type: 'pass'
+  },
+  CosmicBoost: {
+    id: 'cosmic_boost',
+    sku: 'aura_boost_1h',
+    title: 'Cosmic Profile Boost',
+    price: 99,
+    type: 'consumable'
+  },
+  SuperLikes5: {
+    id: 'superlikes_5',
+    sku: 'aura_superlikes_5',
+    title: '5 Super Likes Pack',
+    price: 79,
+    type: 'consumable'
+  }
+};
+
+function canAccessSynastry(user, targetUserId) {
+  if (!user) return false;
+  const permissions = getUserTierPermissions(user);
+  if (user.isPremium || permissions.has36Guna) {
+    return true;
+  }
+  if (!targetUserId) return false;
+  const targetIdStr = String(targetUserId);
+  const unlocked = user.unlockedSynastryUserIds || user.unlockedSynastry || [];
+  if (Array.isArray(unlocked)) {
+    return unlocked.some(id => String(id) === targetIdStr);
+  }
+  return false;
+}
+
+/**
+ * Check whether a user can use advanced discovery filters:
+ * - Stature & Stance (Height range)
+ * - Chandra Rashi (Vedic Moon Signs)
+ * - Mulank (Numerology)
+ * - 36 Guna Ashtakoot Milan
+ * 
+ * @param {Object} user 
+ * @returns {boolean}
+ */
+function canUseAdvancedFilters(user) {
+  if (!user) return false;
+  if (user.isPremium) return true;
+
+  if (user.filterPassExpiresAt) {
+    const expires = new Date(user.filterPassExpiresAt).getTime();
+    if (!isNaN(expires) && expires > Date.now()) {
+      return true;
+    }
+  }
+
+  return false;
+}
+
 module.exports = {
   TIER_LIMITS,
-  getUserTierPermissions
+  getUserTierPermissions,
+  A_LA_CARTE_PRODUCTS,
+  canAccessSynastry,
+  canUseAdvancedFilters
 };
+
