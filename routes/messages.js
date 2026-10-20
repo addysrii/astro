@@ -1,45 +1,123 @@
 const express = require('express');
 const router = express.Router();
+const mongoose = require('mongoose');
 const asyncHandler = require('express-async-handler');
 const Message = require('../models/Message');
+const Match = require('../models/Match');
 const User = require('../models/User');
 const { protect } = require('../middleware/auth');
+const { messageRateLimiter, aiReportRateLimiter, aiCoachRateLimiter } = require('../middleware/rateLimiter');
+const { isSubscriptionActive } = require('../utils/tierLimits');
 const { createNotification } = require('../utils/notifications');
 
-// Send message (ultra-low-latency dispatch)
-router.post('/', protect, asyncHandler(async (req, res) => {
-  const { to, text } = req.body;
-  if (!to || !text) {
-    res.status(400);
-    throw new Error('Missing to or text');
+async function verifyTargetMatchAndBlocks(currentUserId, targetUserId) {
+  if (!targetUserId || !mongoose.Types.ObjectId.isValid(targetUserId)) {
+    return { status: 400, message: 'Valid target user ID is required' };
+  }
+  if (targetUserId.toString() === currentUserId.toString()) {
+    return { status: 400, message: 'Cannot perform action with yourself' };
   }
 
-  // Parallel user lookups for speed
   const [currentUser, targetUser] = await Promise.all([
-    User.findById(req.user._id).select('name photos photo blockedUsers pushToken'),
-    User.findById(to).select('name photos photo blockedUsers pushToken notifMessages')
+    User.findById(currentUserId).select('name photos photo vedicChart blockedUsers isPremium tier planSelected subscriptionExpiresAt'),
+    User.findById(targetUserId).select('name photos photo vedicChart blockedUsers isPremium')
   ]);
 
   if (!targetUser) {
-    res.status(404);
-    throw new Error('Recipient not found');
+    return { status: 404, message: 'Target user not found' };
+  }
+
+  const isBlocked = (targetUser.blockedUsers || []).some(id => id.toString() === currentUserId.toString()) ||
+                    (currentUser?.blockedUsers || []).some(id => id.toString() === targetUserId.toString());
+  if (isBlocked) {
+    return { status: 403, message: 'Action not allowed for blocked user' };
+  }
+
+  const isMatched = await Match.exists({ users: { $all: [currentUserId, targetUserId] } });
+  if (!isMatched) {
+    return { status: 403, message: 'Feature is only accessible between mutual active matches' };
+  }
+
+  return { status: 200, currentUser, targetUser };
+}
+
+// Send message (ultra-low-latency dispatch with match authorization & idempotency)
+router.post('/', protect, messageRateLimiter, asyncHandler(async (req, res) => {
+  const { to, text, clientMsgId } = req.body;
+  if (!to || !text) {
+    return res.status(400).json({ success: false, message: 'Missing recipient (to) or message text', error: 'Missing recipient (to) or message text' });
+  }
+
+  const trimmedText = typeof text === 'string' ? text.trim() : '';
+  if (!trimmedText) {
+    return res.status(400).json({ success: false, message: 'Message text cannot be empty', error: 'Message text cannot be empty' });
+  }
+
+  if (trimmedText.length > 2000) {
+    return res.status(400).json({ success: false, message: 'Message text exceeds maximum length of 2,000 characters', error: 'Message text exceeds maximum length of 2,000 characters' });
+  }
+
+  if (!mongoose.Types.ObjectId.isValid(to)) {
+    return res.status(400).json({ success: false, message: 'Invalid recipient ID format', error: 'Invalid recipient ID format' });
+  }
+
+  if (req.user._id.toString() === to.toString()) {
+    return res.status(400).json({ success: false, message: 'Cannot send messages to yourself', error: 'Cannot send messages to yourself' });
+  }
+
+  // Parallel user and active match lookups for security and performance
+  const [currentUser, targetUser, activeMatch] = await Promise.all([
+    User.findById(req.user._id).select('name photos photo blockedUsers pushToken'),
+    User.findById(to).select('name photo blockedUsers pushToken notifMessages'),
+    Match.exists({ users: { $all: [req.user._id, to] } })
+  ]);
+
+  if (!targetUser) {
+    return res.status(404).json({ success: false, message: 'Recipient not found', error: 'Recipient not found' });
+  }
+
+  // Strictly enforce that users must have an active mutual match to exchange messages
+  if (!activeMatch) {
+    return res.status(403).json({ success: false, message: 'Cannot send messages to a user you are not matched with', error: 'Cannot send messages to a user you are not matched with' });
   }
 
   const isBlocked = (currentUser.blockedUsers && currentUser.blockedUsers.some(id => id.toString() === to.toString())) ||
                     (targetUser.blockedUsers && targetUser.blockedUsers.some(id => id.toString() === req.user._id.toString()));
 
   if (isBlocked) {
-    res.status(403);
-    throw new Error('Cannot send messages to a blocked user');
+    return res.status(403).json({ success: false, message: 'Cannot send messages to a blocked user', error: 'Cannot send messages to a blocked user' });
   }
 
-  const message = await Message.create({ from: req.user._id, to, text });
+  // Idempotency: Deduplicate on (sender, clientMsgId) to handle network retries safely
+  let message;
+  let isDuplicateRetry = false;
+  const sanitizedClientMsgId = clientMsgId ? String(clientMsgId).trim() : undefined;
 
-  const senderPhoto = (currentUser.photos && currentUser.photos.length > 0)
-    ? currentUser.photos[0]
-    : (currentUser.photo || null);
+  try {
+    message = await Message.create({
+      from: req.user._id,
+      to,
+      text: trimmedText,
+      clientMsgId: sanitizedClientMsgId
+    });
+  } catch (createErr) {
+    if (createErr.code === 11000 && sanitizedClientMsgId) {
+      isDuplicateRetry = true;
+      message = await Message.findOne({ from: req.user._id, clientMsgId: sanitizedClientMsgId });
+      if (!message) throw createErr;
+    } else {
+      throw createErr;
+    }
+  }
 
-  // Instant Socket.io broadcast to recipient room and sender room
+  // If this was an idempotent retry, return the existing message without duplicate broadcast
+  if (isDuplicateRetry) {
+    return res.status(200).json(message);
+  }
+
+  const senderPhoto = (currentUser.photos && currentUser.photos.length > 0) ? currentUser.photos[0] : (currentUser.photo || null);
+
+  // Instant Socket.io broadcast to recipient room and sender room (data minimization: minimal avatar only)
   const io = req.app.get('io');
   if (io) {
     const payload = {
@@ -48,11 +126,10 @@ router.post('/', protect, asyncHandler(async (req, res) => {
       from: {
         _id: req.user._id,
         name: currentUser.name || 'Match',
-        photo: senderPhoto,
-        photos: currentUser.photos || []
+        photo: senderPhoto
       },
       to,
-      text,
+      text: trimmedText,
       isRead: false,
       createdAt: message.createdAt
     };
@@ -112,7 +189,8 @@ router.get('/', protect, asyncHandler(async (req, res) => {
     $and: [
       { $or: [{ from: req.user._id }, { to: req.user._id }] },
       { from: { $nin: allBlockedIds } },
-      { to: { $nin: allBlockedIds } }
+      { to: { $nin: allBlockedIds } },
+      { deletedFor: { $ne: req.user._id } }
     ]
   }).sort('createdAt');
   
@@ -200,37 +278,58 @@ router.post('/mark-read', protect, asyncHandler(async (req, res) => {
 }));
 
 // POST /api/messages/ai-coach - Get coached replies
-router.post('/ai-coach', protect, asyncHandler(async (req, res) => {
+router.post('/ai-coach', protect, aiCoachRateLimiter, asyncHandler(async (req, res) => {
   const { targetUserId, tone } = req.body;
+  const authCheck = await verifyTargetMatchAndBlocks(req.user._id, targetUserId);
+  if (authCheck.status !== 200) {
+    return res.status(authCheck.status).json({ success: false, message: authCheck.message });
+  }
+
   const { generateCoachedReplies } = require('../services/aiCoachService');
-  const targetUser = targetUserId ? await User.findById(targetUserId) : null;
-  const replies = generateCoachedReplies(req.user, targetUser, [], tone || 'flirty');
+  const replies = generateCoachedReplies(authCheck.currentUser, authCheck.targetUser, [], tone || 'flirty');
   res.json({ success: true, tone: tone || 'flirty', replies });
 }));
 
 // POST /api/messages/analyzer - Get conversation analysis
 router.post('/analyzer', protect, asyncHandler(async (req, res) => {
   const { targetUserId } = req.body;
+  const authCheck = await verifyTargetMatchAndBlocks(req.user._id, targetUserId);
+  if (authCheck.status !== 200) {
+    return res.status(authCheck.status).json({ success: false, message: authCheck.message });
+  }
+
   const { analyzeConversation } = require('../services/aiCoachService');
-  const threadMessages = targetUserId ? await Message.find({
+  const threadMessages = await Message.find({
     $or: [
       { from: req.user._id, to: targetUserId },
       { from: targetUserId, to: req.user._id }
     ]
-  }) : [];
+  });
   const analysis = analyzeConversation(threadMessages);
   res.json({ success: true, analysis });
 }));
 
 // POST /api/messages/compatibility-report - Get AI Compatibility Breakdown & Astrology Synastry
-router.post('/compatibility-report', protect, asyncHandler(async (req, res) => {
+router.post('/compatibility-report', protect, aiReportRateLimiter, asyncHandler(async (req, res) => {
   const { targetUserId } = req.body;
+  const authCheck = await verifyTargetMatchAndBlocks(req.user._id, targetUserId);
+  if (authCheck.status !== 200) {
+    return res.status(authCheck.status).json({ success: false, message: authCheck.message });
+  }
+
+  if (!isSubscriptionActive(authCheck.currentUser)) {
+    return res.status(403).json({
+      success: false,
+      isPremiumLocked: true,
+      message: 'Upgrade to Premium to unlock full AI compatibility reports and astrology synastry.'
+    });
+  }
+
   const { generateCompatibilityReport } = require('../services/aiCoachService');
   const { calculateAstrologyCompatibility } = require('../services/astrologyService');
   
-  const targetUser = targetUserId ? await User.findById(targetUserId) : null;
-  const report = generateCompatibilityReport(req.user, targetUser);
-  const astroSynastry = calculateAstrologyCompatibility(req.user.vedicChart, targetUser?.vedicChart);
+  const report = generateCompatibilityReport(authCheck.currentUser, authCheck.targetUser);
+  const astroSynastry = calculateAstrologyCompatibility(authCheck.currentUser.vedicChart, authCheck.targetUser?.vedicChart);
 
   res.json({ success: true, report, astroSynastry });
 }));
@@ -238,29 +337,41 @@ router.post('/compatibility-report', protect, asyncHandler(async (req, res) => {
 // POST /api/messages/flags-detection - Green & Red Flag Detection
 router.post('/flags-detection', protect, asyncHandler(async (req, res) => {
   const { targetUserId } = req.body;
+  const authCheck = await verifyTargetMatchAndBlocks(req.user._id, targetUserId);
+  if (authCheck.status !== 200) {
+    return res.status(authCheck.status).json({ success: false, message: authCheck.message });
+  }
+
   const { detectFlags } = require('../services/aiCoachService');
-  const targetUser = targetUserId ? await User.findById(targetUserId) : null;
-  const flags = detectFlags(targetUser);
+  const flags = detectFlags(authCheck.targetUser);
   res.json({ success: true, ...flags });
 }));
 
 // POST /api/messages/date-planner - AI Date Planner
 router.post('/date-planner', protect, asyncHandler(async (req, res) => {
   const { targetUserId, location } = req.body;
+  const authCheck = await verifyTargetMatchAndBlocks(req.user._id, targetUserId);
+  if (authCheck.status !== 200) {
+    return res.status(authCheck.status).json({ success: false, message: authCheck.message });
+  }
+
   const { generateDateIdeas } = require('../services/aiCoachService');
-  const targetUser = targetUserId ? await User.findById(targetUserId) : null;
-  const datePlan = generateDateIdeas(req.user, targetUser, location || 'City');
+  const datePlan = generateDateIdeas(authCheck.currentUser, authCheck.targetUser, location || 'City');
   res.json({ success: true, datePlan });
 }));
 
 // POST /api/messages/wingman-generate - Live LLM Cosmic Wingman
 router.post('/wingman-generate', protect, asyncHandler(async (req, res) => {
   const { targetUserId, mode = 'icebreakers', lastMessages = [] } = req.body;
+  const authCheck = await verifyTargetMatchAndBlocks(req.user._id, targetUserId);
+  if (authCheck.status !== 200) {
+    return res.status(authCheck.status).json({ success: false, message: authCheck.message });
+  }
+
   const { generateLlmWingman } = require('../services/aiCoachService');
-  const targetUser = targetUserId ? await User.findById(targetUserId) : null;
   const result = await generateLlmWingman({
-    currentUser: req.user,
-    targetUser,
+    currentUser: authCheck.currentUser,
+    targetUser: authCheck.targetUser,
     mode,
     lastMessages
   });
@@ -342,17 +453,19 @@ router.post('/miss-minutes-chat', protect, asyncHandler(async (req, res) => {
 // Edit a message — PUT /api/messages/:id
 router.put('/:id', protect, asyncHandler(async (req, res) => {
   const { text } = req.body;
+  const trimmedText = typeof text === 'string' ? text.trim() : '';
+  if (!trimmedText) {
+    return res.status(400).json({ success: false, message: 'Message text cannot be empty', error: 'Message text cannot be empty' });
+  }
 
-  if (!text || !text.trim()) {
-    res.status(400);
-    throw new Error('Message text cannot be empty');
+  if (trimmedText.length > 2000) {
+    return res.status(400).json({ success: false, message: 'Message text exceeds maximum length of 2,000 characters', error: 'Message text exceeds maximum length of 2,000 characters' });
   }
 
   const message = await Message.findById(req.params.id);
 
   if (!message) {
-    res.status(404);
-    throw new Error('Message not found');
+    return res.status(404).json({ success: false, message: 'Message not found', error: 'Message not found' });
   }
 
   // Only the original sender can edit
@@ -424,6 +537,7 @@ router.delete('/:id', protect, asyncHandler(async (req, res) => {
 
   if (deleteType === 'forMe') {
     // Soft delete — add current user to deletedFor if not already there
+    message.deletedFor = message.deletedFor || [];
     if (!message.deletedFor.some(id => id.toString() === currentUserId)) {
       message.deletedFor.push(req.user._id);
       await message.save();

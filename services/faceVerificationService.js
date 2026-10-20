@@ -26,6 +26,25 @@ async function getBufferFromImageAsync(imgStr) {
       const rawBase64 = imgStr.replace(/^data:image\/\w+;base64,/, '');
       return Buffer.from(rawBase64, 'base64');
     } else if (imgStr.startsWith('http://') || imgStr.startsWith('https://')) {
+      const parsed = new URL(imgStr);
+      if (parsed.protocol !== 'https:') {
+        return null;
+      }
+      const host = parsed.hostname.toLowerCase();
+      // Block local/private IPs and AWS metadata service (SSRF prevention)
+      if (
+        host === 'localhost' ||
+        host === '127.0.0.1' ||
+        host === '169.254.169.254' ||
+        host === '::1' ||
+        host.startsWith('10.') ||
+        host.startsWith('192.168.') ||
+        host.startsWith('172.') ||
+        host.endsWith('.internal') ||
+        host.endsWith('.local')
+      ) {
+        return null;
+      }
       const resp = await fetch(imgStr);
       if (resp.ok) {
         const arrayBuf = await resp.arrayBuffer();

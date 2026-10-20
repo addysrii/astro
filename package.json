@@ -9,8 +9,7 @@
     "dev": "nodemon index.js",
     "clean-db": "node utils/cleanDb.js",
     "seed-db": "node utils/seedDb.js",
-    "android": "expo run:android",
-    "ios": "expo run:ios"
+    "test": "node tests/vedicAstrology.test.js && node tests/security_regression.test.js"
   },
   "dependencies": {
     "@aws-sdk/client-rekognition": "^3.1109.0",
@@ -23,22 +22,31 @@
     "cors": "^2.8.5",
     "crypto-js": "^4.2.0",
     "dotenv": "^16.0.3",
-    "expo": "~54.0.35",
     "express": "^4.18.2",
     "express-async-handler": "^1.2.0",
     "jsonwebtoken": "^9.0.0",
     "mongoose": "^7.0.5",
-    "morgan": "^1.10.0",
-    "multer": "^2.2.0",
-    "nodemailer": "^9.0.5",
+    "morgan": "^1.12.1",
+    "multer": "^2.4.0",
+    "nodemailer": "^10.1.2",
     "razorpay": "^2.9.8",
-    "react": "19.1.0",
-    "react-native": "0.81.5",
     "resend": "^6.28.1",
     "socket.io": "^4.8.3",
     "twilio": "^6.0.2"
   },
+  "overrides": {
+    "proxy-addr": "^2.0.8",
+    "engine.io": "^6.6.11",
+    "socket.io-parser": "^4.2.7",
+    "qs": "^6.16.1",
+    "body-parser": "^1.20.8",
+    "axios": "^1.20.0",
+    "tar": "^7.5.22",
+    "ip-address": "^10.7.4",
+    "brace-expansion": "^1.1.21",
+    "adm-zip": "^0.6.1"
+  },
   "devDependencies": {
-    "nodemon": "^2.0.22"
+    "nodemon": "^3.1.14"
   }
 }

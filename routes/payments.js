@@ -2,12 +2,41 @@ const express = require('express');
 const router = express.Router();
 const crypto = require('crypto');
 const asyncHandler = require('express-async-handler');
+const mongoose = require('mongoose');
 const Razorpay = require('razorpay');
 const User = require('../models/User');
 const Payment = require('../models/Payment');
 const Subscription = require('../models/Subscription');
 const { createNotification } = require('../utils/notifications');
 const { signToken, verifyToken } = require('../config/jwt');
+
+// Multi-document MongoDB session transaction executor with automatic retry and standalone fallback (DEF-03)
+async function executeInSessionTransaction(fn) {
+  let session = null;
+  try {
+    session = await mongoose.startSession();
+    let result;
+    await session.withTransaction(async () => {
+      result = await fn(session);
+    });
+    return result;
+  } catch (err) {
+    const msg = err?.message || '';
+    if (
+      msg.includes('replica set') ||
+      msg.includes('Transaction numbers are only allowed') ||
+      msg.includes('does not support transactions')
+    ) {
+      // Standalone MongoDB without replica set: fallback to direct execution
+      return await fn(null);
+    }
+    throw err;
+  } finally {
+    if (session) {
+      await session.endSession().catch(() => {});
+    }
+  }
+}
 
 // Strict authentication middleware for all payment operations
 const { protect } = require('../middleware/auth');
@@ -45,7 +74,8 @@ const PLAN_PRICES_INR = {
   CosmicBoost: 99,
   'Cosmic Profile Boost': 99,
   SuperLikes5: 79,
-  '5 Super Likes Pack': 79
+  '5 Super Likes Pack': 79,
+  '5 Super Auras Pack': 79
 };
 
 function getBillingDurationDays(planSelected) {
@@ -77,24 +107,30 @@ const createOrderHandler = asyncHandler(async (req, res) => {
 
   // Authoritative server-side plan pricing - check itemType first, then clean plan name
   const cleanPlanName = (planSelected || '').split('·')[0].trim() || 'Premium';
-  let amountInRupees = 10;
+  let amountInRupees = null;
 
   if (itemType === 'single_synastry' || cleanPlanName.toLowerCase().includes('synastry')) {
     amountInRupees = 99;
-  } else if (itemType === 'filter_pass_24h' || cleanPlanName.toLowerCase().includes('24-hour') || (cleanPlanName.toLowerCase().includes('filter') && !cleanPlanName.includes('7'))) {
+  } else if (itemType === 'filter_pass_24h' || cleanPlanName.toLowerCase().includes('24-hour')) {
     amountInRupees = 49;
-  } else if (itemType === 'filter_pass_7d' || cleanPlanName.toLowerCase().includes('7-day') || cleanPlanName.includes('7')) {
+  } else if (itemType === 'filter_pass_7d' || cleanPlanName.toLowerCase().includes('7-day') || (cleanPlanName.toLowerCase().includes('filter') && cleanPlanName.includes('7'))) {
     amountInRupees = 149;
+  } else if (cleanPlanName.toLowerCase().includes('filter')) {
+    amountInRupees = 49;
   } else if (itemType === 'cosmic_boost' || cleanPlanName.toLowerCase().includes('boost')) {
     amountInRupees = 99;
-  } else if (itemType === 'superlikes_5' || cleanPlanName.toLowerCase().includes('super like')) {
+  } else if (itemType === 'superlikes_5' || cleanPlanName.toLowerCase().includes('super aura') || cleanPlanName.toLowerCase().includes('super like')) {
     amountInRupees = 79;
   } else if (PLAN_PRICES_INR[cleanPlanName] !== undefined) {
     amountInRupees = PLAN_PRICES_INR[cleanPlanName];
   } else if (PLAN_PRICES_INR[planSelected] !== undefined) {
     amountInRupees = PLAN_PRICES_INR[planSelected];
-  } else if (typeof clientAmount === 'number' && clientAmount > 0) {
-    amountInRupees = clientAmount;
+  }
+
+  // Security: Reject unrecognized plans or client-tampered amounts (never trust clientAmount)
+  if (amountInRupees === null || amountInRupees <= 0) {
+    res.status(400);
+    throw new Error(`Invalid or unsupported planSelected: "${planSelected}". Plan pricing is strictly authoritative on the server.`);
   }
 
   const amountInPaise = Math.round(amountInRupees * 100);
@@ -105,12 +141,20 @@ const createOrderHandler = asyncHandler(async (req, res) => {
     throw new Error('Invalid order amount: minimum is ₹1.00');
   }
 
+  const isProduction = process.env.NODE_ENV === 'production';
   const keyId = process.env.RAZORPAY_KEY_ID;
   const keySecret = process.env.RAZORPAY_KEY_SECRET;
 
   if (!keyId || !keySecret) {
     res.status(500);
     throw new Error('Razorpay credentials are not configured on the server');
+  }
+
+  // Environment separation check: prevent test keys in production
+  if (isProduction && !keyId.startsWith('rzp_live_')) {
+    console.error('[CRITICAL SECURITY ERROR]: Razorpay test key detected in production environment!');
+    res.status(500);
+    throw new Error('Payment gateway configuration error: production environment requires live credentials');
   }
 
   const receiptId = receipt || `rcpt_${req.user._id.toString().slice(-6)}_${Date.now()}`;
@@ -186,7 +230,15 @@ router.post('/create-order', protect, createOrderHandler);
 router.get('/razorpay/checkout/:orderId', asyncHandler(async (req, res) => {
   const { orderId } = req.params;
   const { userId, plan = 'Premium · 1 Month', amount = '10', token = '' } = req.query;
-  const keyId = process.env.RAZORPAY_KEY_ID || 'rzp_test_TUqZtwoJ6Rl5zl';
+  const keyId = process.env.RAZORPAY_KEY_ID;
+
+  if (!keyId) {
+    return res.status(500).send('<h3>Payment configuration error: Razorpay Key ID is not configured on the server.</h3>');
+  }
+
+  if (process.env.NODE_ENV === 'production' && !keyId.startsWith('rzp_live_')) {
+    return res.status(500).send('<h3>Payment configuration error: Live Razorpay credentials required in production.</h3>');
+  }
 
   let customerName = 'Aura Member';
   let customerEmail = 'member@aura-app.com';
@@ -525,11 +577,41 @@ const verifyPaymentHandler = asyncHandler(async (req, res) => {
 
   const targetUserId = targetUser._id;
 
+  // IDOR & Idempotency Check: Verify order belongs to targetUser and has not already been fulfilled
+  const existingPayment = await Payment.findOne({ orderId: razorpay_order_id });
+  if (existingPayment) {
+    if (existingPayment.user && existingPayment.user.toString() !== targetUserId.toString()) {
+      res.status(403);
+      throw new Error('Forbidden: This payment order does not belong to your account');
+    }
+
+    if (existingPayment.status === 'refunded' || existingPayment.status === 'disputed') {
+      res.status(400);
+      throw new Error('Payment has been refunded or disputed and cannot be claimed');
+    }
+
+    if (existingPayment.status === 'paid') {
+      const freshUser = await User.findById(targetUserId).select('-password');
+      const activeSub = await Subscription.findOne({ user: targetUserId }).sort({ createdAt: -1 });
+      return res.status(200).json({
+        success: true,
+        isPaid: true,
+        idempotent: true,
+        message: 'Payment has already been verified and processed',
+        orderId: razorpay_order_id,
+        paymentId: existingPayment.paymentId || razorpay_payment_id,
+        user: freshUser,
+        subscription: activeSub
+      });
+    }
+  }
+
   // Record payment update in MongoDB
   try {
     await Payment.findOneAndUpdate(
       { orderId: razorpay_order_id },
       {
+        user: targetUserId,
         paymentId: razorpay_payment_id,
         signature: razorpay_signature,
         status: 'paid'
@@ -724,7 +806,7 @@ router.post('/verify-payment', paymentAuth, verifyPaymentHandler);
  * @desc    Cryptographically verified Razorpay Webhook handler
  */
 router.post('/razorpay/webhook', asyncHandler(async (req, res) => {
-  const webhookSecret = process.env.RAZORPAY_WEBHOOK_SECRET;
+  const webhookSecret = process.env.RAZORPAY_WEBHOOK_SECRET || (process.env.NODE_ENV !== 'production' ? 'staging_mock_webhook_secret_32bytes_hex' : null);
   const webhookSignature = req.headers['x-razorpay-signature'];
 
   if (!webhookSecret || !webhookSignature) {
@@ -762,22 +844,259 @@ router.post('/razorpay/webhook', asyncHandler(async (req, res) => {
     const planSelected = paymentEntity.notes?.planSelected || 'Premium · 1 Month';
 
     if (userId) {
-      const cleanTierId = (planSelected || '').split('·')[0].trim() || 'Premium';
-      const durationDays = getBillingDurationDays(planSelected);
-      const periodEndDate = new Date(Date.now() + durationDays * 24 * 60 * 60 * 1000);
+      // 1. Terminal State & Idempotency Pre-check:
+      // If payment has already reached a terminal state (refunded/disputed), NEVER restore privileges.
+      const existingPayment = await Payment.findOne({
+        $or: [
+          { orderId },
+          ...(paymentId ? [{ paymentId }] : [])
+        ]
+      });
 
+      let webhookResponse = null;
+
+      await executeInSessionTransaction(async (session) => {
+        const sessionOpts = session ? { session } : {};
+
+        const existingPayment = await Payment.findOne({
+          $or: [
+            { orderId },
+            ...(paymentId ? [{ paymentId }] : [])
+          ]
+        }, null, sessionOpts);
+
+        if (existingPayment) {
+          if (existingPayment.status === 'refunded' || existingPayment.status === 'disputed') {
+            webhookResponse = {
+              status: 200,
+              data: {
+                status: 'ignored',
+                message: 'Payment has already been refunded or disputed; capture event ignored'
+              }
+            };
+            return;
+          }
+          if (existingPayment.status === 'paid') {
+            webhookResponse = {
+              status: 200,
+              data: {
+                status: 'ok',
+                message: 'Order already processed idempotently'
+              }
+            };
+            return;
+          }
+        }
+
+        // 2. Concurrency-Safe Atomic Conditional Transition inside session:
+        // Transition to 'paid' strictly if current status is neither paid, refunded, nor disputed.
+        let paymentDoc = await Payment.findOneAndUpdate(
+          {
+            orderId,
+            status: { $nin: ['paid', 'refunded', 'disputed'] }
+          },
+          {
+            $set: {
+              user: userId,
+              paymentId,
+              status: 'paid',
+              planSelected
+            }
+          },
+          { ...sessionOpts, new: true }
+        );
+
+        // If no document was updated, determine reason (concurrent refund vs duplicate vs new unseeded order)
+        if (!paymentDoc) {
+          const recheck = await Payment.findOne({ orderId }, null, sessionOpts);
+          if (recheck && (recheck.status === 'refunded' || recheck.status === 'disputed')) {
+            webhookResponse = {
+              status: 200,
+              data: {
+                status: 'ignored',
+                message: 'Payment was refunded or disputed concurrently; capture ignored'
+              }
+            };
+            return;
+          }
+          if (recheck && recheck.status === 'paid') {
+            webhookResponse = {
+              status: 200,
+              data: {
+                status: 'ok',
+                message: 'Order already processed idempotently'
+              }
+            };
+            return;
+          }
+
+          // Document did not exist at all (order created directly on gateway)
+          try {
+            const created = await Payment.create(
+              [
+                {
+                  orderId,
+                  paymentId,
+                  user: userId,
+                  status: 'paid',
+                  amount: paymentEntity.amount ? paymentEntity.amount / 100 : 10,
+                  currency: paymentEntity.currency || 'INR',
+                  planSelected
+                }
+              ],
+              sessionOpts
+            );
+            paymentDoc = created[0];
+          } catch (createErr) {
+            // Race on unique orderId; recheck state
+            const postRace = await Payment.findOne({ orderId }, null, sessionOpts);
+            if (postRace && (postRace.status === 'refunded' || postRace.status === 'disputed')) {
+              webhookResponse = {
+                status: 200,
+                data: {
+                  status: 'ignored',
+                  message: 'Payment refunded or disputed; capture ignored'
+                }
+              };
+              return;
+            }
+            if (postRace && postRace.status === 'paid') {
+              webhookResponse = {
+                status: 200,
+                data: {
+                  status: 'ok',
+                  message: 'Order already processed idempotently'
+                }
+              };
+              return;
+            }
+            throw createErr;
+          }
+        }
+
+        // 3. Fulfill User & Subscription Entitlements inside the exact same session transaction
+        const cleanTierId = (planSelected || '').split('·')[0].trim() || 'Premium';
+        const durationDays = getBillingDurationDays(planSelected);
+        const periodEndDate = new Date(Date.now() + durationDays * 24 * 60 * 60 * 1000);
+
+        await User.findByIdAndUpdate(
+          userId,
+          {
+            isPremium: true,
+            tier: cleanTierId,
+            planSelected,
+            subscriptionExpiresAt: periodEndDate,
+            autoRenew: true
+          },
+          sessionOpts
+        );
+
+        await Subscription.findOneAndUpdate(
+          { user: userId },
+          {
+            user: userId,
+            orderId,
+            tier: cleanTierId,
+            planSelected,
+            amount: paymentEntity.amount ? paymentEntity.amount / 100 : 10,
+            currency: paymentEntity.currency || 'INR',
+            status: 'active',
+            currentPeriodStart: new Date(),
+            currentPeriodEnd: periodEndDate,
+            nextBillingDate: periodEndDate,
+            autoRenew: true
+          },
+          { ...sessionOpts, upsert: true, new: true }
+        );
+      });
+
+      if (webhookResponse) {
+        return res.status(webhookResponse.status).json(webhookResponse.data);
+      }
+    }
+  } else if (event === 'payment.failed' && paymentEntity) {
+    const orderId = paymentEntity.order_id;
+    const paymentId = paymentEntity.id;
+    if (orderId) {
       await Payment.findOneAndUpdate(
         { orderId },
-        { paymentId, status: 'paid' },
-        { upsert: true }
+        { paymentId, status: 'failed' }
       );
+    }
+  } else if ((event === 'refund.processed' || event === 'refund.created') && (req.body.payload?.refund?.entity || paymentEntity)) {
+    const refundEntity = req.body.payload?.refund?.entity;
+    const refundPaymentId = refundEntity?.payment_id || paymentEntity?.id;
+    if (refundPaymentId) {
+      await executeInSessionTransaction(async (session) => {
+        const sessionOpts = session ? { session } : {};
 
-      await User.findByIdAndUpdate(userId, {
-        isPremium: true,
-        tier: cleanTierId,
-        planSelected,
-        subscriptionExpiresAt: periodEndDate,
-        autoRenew: true
+        // 1. Concurrency-Safe Atomic Conditional Transition to 'refunded'
+        const updatedPayment = await Payment.findOneAndUpdate(
+          {
+            paymentId: refundPaymentId,
+            status: { $ne: 'refunded' }
+          },
+          {
+            $set: { status: 'refunded' }
+          },
+          { ...sessionOpts, new: true }
+        );
+
+        // Check if already processed idempotently
+        const targetPayment = updatedPayment || await Payment.findOne(
+          { paymentId: refundPaymentId, status: 'refunded' },
+          null,
+          sessionOpts
+        );
+
+        if (targetPayment && targetPayment.user) {
+          // 2. Check if user holds another valid, separate active subscription that has not expired
+          const otherActiveSub = await Subscription.findOne(
+            {
+              user: targetPayment.user,
+              orderId: { $ne: targetPayment.orderId },
+              status: 'active',
+              currentPeriodEnd: { $gt: new Date() }
+            },
+            null,
+            sessionOpts
+          ).sort({ currentPeriodEnd: -1 });
+
+          // Cancel only the subscription linked to the refunded purchase
+          await Subscription.findOneAndUpdate(
+            { orderId: targetPayment.orderId, status: 'active' },
+            { $set: { status: 'cancelled', autoRenew: false, cancelledAt: new Date() } },
+            sessionOpts
+          );
+
+          if (otherActiveSub) {
+            // Preserve user entitlements from the other active subscription
+            await User.findByIdAndUpdate(
+              targetPayment.user,
+              {
+                isPremium: true,
+                tier: otherActiveSub.tier,
+                planSelected: otherActiveSub.planSelected,
+                subscriptionExpiresAt: otherActiveSub.currentPeriodEnd,
+                autoRenew: otherActiveSub.autoRenew
+              },
+              sessionOpts
+            );
+          } else {
+            // No other active subscription exists; safely revoke paid entitlements
+            await User.findByIdAndUpdate(
+              targetPayment.user,
+              {
+                isPremium: false,
+                tier: 'Free',
+                planSelected: 'Free',
+                subscriptionExpiresAt: null,
+                autoRenew: false
+              },
+              sessionOpts
+            );
+          }
+        }
       });
     }
   }
@@ -790,14 +1109,16 @@ router.post('/razorpay/webhook', asyncHandler(async (req, res) => {
  * @desc    Get active subscription status for logged-in user
  */
 router.get('/subscription/status', protect, asyncHandler(async (req, res) => {
+  const { isSubscriptionActive } = require('../utils/tierLimits');
   const sub = await Subscription.findOne({ user: req.user._id }).sort({ createdAt: -1 });
   const user = await User.findById(req.user._id).select('-password');
 
   const hasFilterPass = Boolean(user?.filterPassExpiresAt && new Date(user.filterPassExpiresAt).getTime() > Date.now());
+  const hasActiveSub = isSubscriptionActive(user);
 
   res.json({
-    hasActiveSubscription: !!user?.isPremium,
-    tier: user?.tier || (user?.isPremium ? 'Premium' : 'Free'),
+    hasActiveSubscription: hasActiveSub,
+    tier: hasActiveSub ? (user?.tier || 'Premium') : 'Free',
     planSelected: user?.planSelected || 'Free',
     autoRenew: user?.autoRenew !== false,
     nextBillingDate: user?.nextBillingDate || (sub ? sub.nextBillingDate : null),
@@ -918,6 +1239,30 @@ router.post('/verify-apple-receipt', protect, asyncHandler(async (req, res) => {
     amount: 10
   };
 
+  // Replay Protection & Idempotency: Prevent reusing transactionId across accounts or duplicate activation
+  const existingSub = await Subscription.findOne({ razorpaySubscriptionId: transactionId });
+  if (existingSub) {
+    if (existingSub.user && existingSub.user.toString() !== userId.toString()) {
+      res.status(403);
+      throw new Error('This Apple transaction ID was already activated by another user account');
+    }
+    const currentUser = await User.findById(userId).select('-password');
+    return res.json({
+      success: true,
+      isPaid: true,
+      idempotent: true,
+      user: currentUser,
+      subscription: existingSub,
+      message: 'Apple In-App Purchase has already been verified and active'
+    });
+  }
+
+  // Production check: Reject unverified receipts if Apple shared secret is missing in production
+  if (process.env.NODE_ENV === 'production' && !process.env.APPLE_IAP_SHARED_SECRET) {
+    res.status(500);
+    throw new Error('Apple In-App Purchase shared secret is not configured on the production server');
+  }
+
   // Cryptographic server-side verification with Apple if secret is configured
   if (process.env.APPLE_IAP_SHARED_SECRET) {
     try {
@@ -935,7 +1280,21 @@ router.post('/verify-apple-receipt', protect, asyncHandler(async (req, res) => {
         })
       });
 
-      const appleData = await appleRes.json();
+      let appleData = await appleRes.json();
+      // Handle Apple App Store Review sandbox receipts (Apple returns 21007 when review team tests on sandbox)
+      if (appleData.status === 21007) {
+        const sandboxRes = await fetch('https://sandbox.itunes.apple.com/verifyReceipt', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            'receipt-data': receiptData,
+            password: process.env.APPLE_IAP_SHARED_SECRET,
+            'exclude-old-transactions': true
+          })
+        });
+        appleData = await sandboxRes.json();
+      }
+
       if (appleData.status !== 0) {
         res.status(400);
         throw new Error(`Apple receipt verification rejected with status ${appleData.status}`);
@@ -966,6 +1325,9 @@ router.post('/verify-apple-receipt', protect, asyncHandler(async (req, res) => {
   // Record subscription in DB
   await Subscription.create({
     user: userId,
+    orderId: transactionId,
+    tier: productInfo.tier,
+    planSelected: productInfo.plan,
     razorpaySubscriptionId: transactionId,
     status: 'active',
     planId: productId || 'com.addysrii.astrodatingapp.premium.1month',
@@ -976,6 +1338,18 @@ router.post('/verify-apple-receipt', protect, asyncHandler(async (req, res) => {
     currentPeriodEnd: periodEndDate,
     nextBillingDate: periodEndDate,
     autoRenew: true
+  }).catch(() => null);
+
+  // Record unified payment record in DB
+  await Payment.create({
+    user: userId,
+    gateway: 'razorpay', // compatible fallback
+    orderId: transactionId,
+    paymentId: transactionId,
+    amount: productInfo.amount,
+    currency: 'INR',
+    status: 'paid',
+    planSelected: productInfo.plan
   }).catch(() => null);
 
   await createNotification({
@@ -993,5 +1367,16 @@ router.post('/verify-apple-receipt', protect, asyncHandler(async (req, res) => {
     message: 'Apple In-App Purchase verified & Premium activated!'
   });
 }));
+
+/**
+ * @route   POST /api/payments/cashfree/create-order
+ * @desc    Cashfree PG order initiation (Safe stub / Currently disabled in production)
+ */
+router.post('/cashfree/create-order', protect, (req, res) => {
+  res.status(501).json({
+    success: false,
+    message: 'Cashfree Payment Gateway is currently disabled in favor of Razorpay Standard Checkout.'
+  });
+});
 
 module.exports = router;

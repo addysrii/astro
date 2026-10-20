@@ -7,8 +7,13 @@ const {
   CompareFacesCommand
 } = require('@aws-sdk/client-rekognition');
 
-const coverPhotoPath = '/Users/adityasrivastava/.gemini/antigravity-ide/brain/8183b26e-51d1-4926-b97c-4d9de0abd717/.user_uploaded/media_1788188727205.png';
-const liveSelfiePath = '/Users/adityasrivastava/.gemini/antigravity-ide/brain/8183b26e-51d1-4926-b97c-4d9de0abd717/.user_uploaded/media_1788188745151.png';
+const coverPhotoPath = process.argv[2];
+const liveSelfiePath = process.argv[3];
+
+if (!coverPhotoPath || !liveSelfiePath) {
+  console.log('Usage: node utils/test-user-biometrics.js <coverPhotoPath> <liveSelfiePath>');
+  process.exit(0);
+}
 
 async function testUserBiometrics() {
   console.log('----------------------------------------------------');

@@ -118,13 +118,24 @@ router.post('/', protect, asyncHandler(async (req, res) => {
 
   const populated = await Story.findById(story._id).populate('user', 'name photos photo dob zodiacSign');
 
-  // Broadcast new_story socket event
+  // Broadcast new_story socket event strictly to author and their matches
   const io = req.app.get('io');
   if (io) {
-    io.emit('new_story', {
+    const matches = await Match.find({ users: req.user._id }).select('users').lean();
+    const matchedUserIds = matches.flatMap(m => (m.users || []).filter(u => u && u.toString() !== req.user._id.toString()));
+    
+    io.to(req.user._id.toString()).emit('new_story', {
       storyId: story._id,
       userId: req.user._id,
       userName: req.user.name
+    });
+
+    matchedUserIds.forEach(id => {
+      io.to(id.toString()).emit('new_story', {
+        storyId: story._id,
+        userId: req.user._id,
+        userName: req.user.name
+      });
     });
   }
 
@@ -173,38 +184,48 @@ router.delete('/:id', protect, asyncHandler(async (req, res) => {
   res.json({ success: true, message: 'Story deleted' });
 }));
 
+const { messageRateLimiter } = require('../middleware/rateLimiter');
+
 // POST /api/stories/:id/reply - Reply or react to a story directly into DM chat
-router.post('/:id/reply', protect, asyncHandler(async (req, res) => {
+router.post('/:id/reply', protect, messageRateLimiter, asyncHandler(async (req, res) => {
   const { text } = req.body;
-  if (!text || text.trim().length === 0) {
-    res.status(400);
-    throw new Error('Reply text is required');
+  const trimmedText = typeof text === 'string' ? text.trim() : '';
+
+  if (!trimmedText) {
+    return res.status(400).json({ success: false, message: 'Reply text is required' });
   }
 
-  const story = await Story.findById(req.params.id).populate('user', 'name blockedUsers');
+  if (trimmedText.length > 2000) {
+    return res.status(400).json({ success: false, message: 'Reply text exceeds maximum length of 2,000 characters' });
+  }
+
+  const story = await Story.findById(req.params.id).populate('user', 'name photos photo blockedUsers');
   if (!story || !story.user) {
-    res.status(404);
-    throw new Error('Story not found or expired');
+    return res.status(404).json({ success: false, message: 'Story not found or expired' });
   }
 
   const recipientId = story.user._id;
 
   if (recipientId.toString() === req.user._id.toString()) {
-    res.status(400);
-    throw new Error('You cannot reply to your own story');
+    return res.status(400).json({ success: false, message: 'You cannot reply to your own story' });
+  }
+
+  // Strictly enforce mutual match requirement before allowing DM creation via story reply
+  const isMatched = await Match.exists({ users: { $all: [req.user._id, recipientId] } });
+  if (!isMatched) {
+    return res.status(403).json({ success: false, message: 'Cannot reply to stories of users you are not matched with' });
   }
 
   // Block check
-  const currentUser = await User.findById(req.user._id).select('blockedUsers');
+  const currentUser = await User.findById(req.user._id).select('name photos photo blockedUsers');
   const isBlocked = (story.user.blockedUsers || []).some(id => id.toString() === req.user._id.toString()) ||
                     (currentUser?.blockedUsers || []).some(id => id.toString() === recipientId.toString());
 
   if (isBlocked) {
-    res.status(403);
-    throw new Error('Cannot interact with this story');
+    return res.status(403).json({ success: false, message: 'Cannot interact with this story' });
   }
 
-  const replyMessageText = `Replied to story: ${text.trim()}`;
+  const replyMessageText = `Replied to story: ${trimmedText}`;
 
   const message = await Message.create({
     from: req.user._id,
@@ -213,26 +234,38 @@ router.post('/:id/reply', protect, asyncHandler(async (req, res) => {
     createdAt: new Date()
   });
 
-  const populatedMessage = await Message.findById(message._id)
-    .populate('from', 'name photos photo')
-    .populate('to', 'name photos photo');
+  const senderPhoto = (currentUser?.photos && currentUser.photos.length > 0) ? currentUser.photos[0] : (currentUser?.photo || null);
 
-  // Socket notification
+  // Real-time socket dispatch (data minimization: minimal avatar only, never full photos array)
   const io = req.app.get('io');
   if (io) {
-    io.to(recipientId.toString()).emit('new_message', populatedMessage);
+    const socketPayload = {
+      _id: message._id,
+      id: message._id,
+      from: {
+        _id: req.user._id,
+        name: currentUser?.name || 'Match',
+        photo: senderPhoto
+      },
+      to: recipientId,
+      text: replyMessageText,
+      isRead: false,
+      createdAt: message.createdAt
+    };
+    io.to(recipientId.toString()).emit('new_message', socketPayload);
+    io.to(req.user._id.toString()).emit('new_message', socketPayload);
   }
 
   await createNotification({
     recipient: recipientId,
     sender: req.user._id,
     type: 'message',
-    title: `${req.user.name || 'Someone'} replied to your story`,
+    title: `${currentUser?.name || 'Someone'} replied to your story`,
     body: 'Replied to your story',
     data: { messageId: message._id, storyId: story._id }
   });
 
-  res.status(201).json({ success: true, message: populatedMessage });
+  res.status(201).json({ success: true, message });
 }));
 
 module.exports = router;

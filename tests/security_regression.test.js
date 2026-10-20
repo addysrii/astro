@@ -384,6 +384,120 @@ async function runSecurityTests() {
     recordTest('SEC-12', 'Database Privacy', 'Schema exclusion check', 'Excluded', e.message, 'CONFIRMED FAIL');
   }
 
+  // ─────────────────────────────────────────────────────────────────────────────
+  // TEST 13: NOSQL INJECTION — Recursive sanitization of $ and dot-keys
+  // ─────────────────────────────────────────────────────────────────────────────
+  try {
+    const { sanitize } = require('../middleware/mongoSanitize');
+    const maliciousPayload = {
+      email: { $gt: '', $ne: null },
+      'role.isAdmin': true,
+      nested: {
+        $where: 'sleep(1000)',
+        validKey: 'hello'
+      },
+      arrayParam: [{ $regex: '.*' }, 'clean']
+    };
+
+    sanitize(maliciousPayload);
+
+    const hasDollarGt = Boolean(maliciousPayload.email && maliciousPayload.email.$gt !== undefined);
+    const hasDollarNe = Boolean(maliciousPayload.email && maliciousPayload.email.$ne !== undefined);
+    const hasDotKey = Boolean(maliciousPayload['role.isAdmin'] !== undefined);
+    const hasDollarWhere = Boolean(maliciousPayload.nested && maliciousPayload.nested.$where !== undefined);
+    const hasArrayOperator = Boolean(maliciousPayload.arrayParam && maliciousPayload.arrayParam[0] && maliciousPayload.arrayParam[0].$regex !== undefined);
+    const preservedSafe = maliciousPayload.nested && maliciousPayload.nested.validKey === 'hello' && maliciousPayload.arrayParam[1] === 'clean';
+
+    if (!hasDollarGt && !hasDollarNe && !hasDotKey && !hasDollarWhere && !hasArrayOperator && preservedSafe) {
+      recordTest('SEC-13', 'Injection Prevention', 'mongoSanitize recursively strips MongoDB $ operators and dot keys', 'Operators stripped', 'All $ and dot keys removed', 'CONFIRMED PASS');
+    } else {
+      recordTest('SEC-13', 'Injection Prevention', 'mongoSanitize recursively strips MongoDB $ operators and dot keys', 'Operators stripped', 'Failed to strip operators', 'CONFIRMED FAIL');
+    }
+  } catch (e) {
+    recordTest('SEC-13', 'Injection Prevention', 'mongoSanitize execution', 'Operators stripped', e.message, 'CONFIRMED FAIL');
+  }
+
+  // ─────────────────────────────────────────────────────────────────────────────
+  // TEST 14: WEBSOCKET SECURITY — Reject unauthenticated socket connection
+  // ─────────────────────────────────────────────────────────────────────────────
+  try {
+    const http = require('http');
+    const { Server: SocketServer } = require('socket.io');
+    const { io: ClientIO } = require('socket.io-client');
+    const { verifyToken } = require('../config/jwt');
+
+    const testHttpServer = http.createServer();
+    const testIo = new SocketServer(testHttpServer);
+
+    testIo.use((socket, next) => {
+      const token = socket.handshake.auth?.token ||
+                    (socket.handshake.headers?.authorization && socket.handshake.headers.authorization.replace(/^Bearer\s+/i, '')) ||
+                    socket.handshake.query?.token;
+      if (!token) {
+        return next(new Error('Authentication required: Token missing in handshake'));
+      }
+      try {
+        const decoded = verifyToken(token);
+        const userId = (decoded.id || decoded._id || decoded.userId)?.toString();
+        if (!userId) {
+          return next(new Error('Authentication failed: Invalid token payload'));
+        }
+        socket.userId = userId;
+        next();
+      } catch (err) {
+        return next(new Error('Authentication failed: Invalid or expired token'));
+      }
+    });
+
+    await new Promise(r => testHttpServer.listen(0, r));
+    const testPort = testHttpServer.address().port;
+
+    const unauthenticatedSocket = ClientIO(`http://localhost:${testPort}`, {
+      transports: ['websocket'],
+      reconnection: false,
+      timeout: 2000
+    });
+
+    const unauthResult = await new Promise((resolve) => {
+      unauthenticatedSocket.on('connect', () => {
+        unauthenticatedSocket.disconnect();
+        resolve('CONNECTED');
+      });
+      unauthenticatedSocket.on('connect_error', (err) => {
+        unauthenticatedSocket.disconnect();
+        resolve(err.message);
+      });
+    });
+
+    const authSocket = ClientIO(`http://localhost:${testPort}`, {
+      transports: ['websocket'],
+      auth: { token: tokenA },
+      reconnection: false,
+      timeout: 2000
+    });
+
+    const authResult = await new Promise((resolve) => {
+      authSocket.on('connect', () => {
+        authSocket.disconnect();
+        resolve('CONNECTED');
+      });
+      authSocket.on('connect_error', (err) => {
+        authSocket.disconnect();
+        resolve(err.message);
+      });
+    });
+
+    await new Promise(r => testHttpServer.close(r));
+
+    if (unauthResult.includes('Authentication required') && authResult === 'CONNECTED') {
+      recordTest('SEC-14', 'WebSocket Security', 'Reject unauthenticated socket handshake & verify JWT authorization', 'Unauth rejected, Auth accepted', 'Strict handshake enforcement', 'CONFIRMED PASS');
+    } else {
+      recordTest('SEC-14', 'WebSocket Security', 'Reject unauthenticated socket handshake & verify JWT authorization', 'Unauth rejected, Auth accepted', `Unauth: ${unauthResult}, Auth: ${authResult}`, 'CONFIRMED FAIL');
+    }
+  } catch (e) {
+    recordTest('SEC-14', 'WebSocket Security', 'WebSocket security check', 'Unauth rejected, Auth accepted', e.message, 'CONFIRMED FAIL');
+  }
+
   // Cleanup
   await User.deleteMany({ email: { $in: ['sec_user_a@aura.app', 'sec_user_b@aura.app', 'sec_attacker@aura.app', 'sec_third_party@aura.app'] } });
   if (matchAB) await Match.deleteOne({ _id: matchAB._id });

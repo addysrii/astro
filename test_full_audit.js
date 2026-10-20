@@ -106,6 +106,7 @@ async function runAudit() {
     });
     const data = await res.json();
     if (res.status === 200 && data.token) {
+      userAToken = data.token;
       recordTest('AUTH', 'Login', 'Valid credentials login', '200 OK + token', '200 OK with valid JWT', 'PASS');
     } else {
       recordTest('AUTH', 'Login', 'Valid credentials login', '200 OK + token', `Status ${res.status}`, 'FAIL', data.message);

@@ -71,8 +71,56 @@ const TIER_LIMITS = {
   },
 };
 
-function getUserTierPermissions(user) {
+/**
+ * Evaluates whether a user's subscription entitlement is currently active.
+ *
+ * Rules:
+ * 1. user.isPremium must be strictly true.
+ * 2. Explicit lifetime tiers ('Forever', 'Infinite') never expire.
+ * 3. Regular subscriptions MUST have a valid future expiration timestamp (UTC).
+ * 4. Missing, null, or invalid expiration dates do not grant active access (unless explicitly permitted).
+ * 5. Expired timestamps (or exact boundary now >= expiry) resolve to false.
+ *
+ * @param {Object} user 
+ * @param {Object} [options]
+ * @param {Date|number} [options.now=Date.now()]
+ * @param {boolean} [options.allowMissingExpiry=false]
+ * @returns {boolean}
+ */
+function isSubscriptionActive(user, options = {}) {
+  if (!user || !user.isPremium) return false;
+
+  const rawTier = String(user.tier || user.planSelected || user.subscriptionTier || '').toLowerCase();
+  // Lifetime tiers (Forever / Infinite) never expire
+  if (rawTier.includes('forever') || rawTier.includes('infinite') || rawTier.includes('lifetime')) {
+    return true;
+  }
+
+  // Missing or absent expiry date
+  if (user.subscriptionExpiresAt === undefined || user.subscriptionExpiresAt === null) {
+    if (options.allowMissingExpiry) {
+      return true;
+    }
+    return false;
+  }
+
+  const expiry = new Date(user.subscriptionExpiresAt).getTime();
+  const now = options.now !== undefined ? new Date(options.now).getTime() : Date.now();
+
+  // Invalid date or boundary/past date
+  if (isNaN(expiry) || expiry <= now) {
+    return false;
+  }
+
+  return true;
+}
+
+function getUserTierPermissions(user, options = {}) {
   if (!user || !user.isPremium) {
+    return TIER_LIMITS.Free;
+  }
+
+  if (!isSubscriptionActive(user, options)) {
     return TIER_LIMITS.Free;
   }
 
@@ -120,16 +168,16 @@ const A_LA_CARTE_PRODUCTS = {
   SuperLikes5: {
     id: 'superlikes_5',
     sku: 'aura_superlikes_5',
-    title: '5 Super Likes Pack',
+    title: '5 Super Auras Pack',
     price: 79,
     type: 'consumable'
   }
 };
 
-function canAccessSynastry(user, targetUserId) {
+function canAccessSynastry(user, targetUserId, options = {}) {
   if (!user) return false;
-  const permissions = getUserTierPermissions(user);
-  if (user.isPremium || permissions.has36Guna) {
+  const permissions = getUserTierPermissions(user, options);
+  if (isSubscriptionActive(user, options) || permissions.has36Guna) {
     return true;
   }
   if (!targetUserId) return false;
@@ -149,15 +197,17 @@ function canAccessSynastry(user, targetUserId) {
  * - 36 Guna Ashtakoot Milan
  * 
  * @param {Object} user 
+ * @param {Object} [options]
  * @returns {boolean}
  */
-function canUseAdvancedFilters(user) {
+function canUseAdvancedFilters(user, options = {}) {
   if (!user) return false;
-  if (user.isPremium) return true;
+  if (isSubscriptionActive(user, options)) return true;
 
   if (user.filterPassExpiresAt) {
     const expires = new Date(user.filterPassExpiresAt).getTime();
-    if (!isNaN(expires) && expires > Date.now()) {
+    const now = options.now !== undefined ? new Date(options.now).getTime() : Date.now();
+    if (!isNaN(expires) && expires > now) {
       return true;
     }
   }
@@ -167,9 +217,11 @@ function canUseAdvancedFilters(user) {
 
 module.exports = {
   TIER_LIMITS,
+  isSubscriptionActive,
   getUserTierPermissions,
   A_LA_CARTE_PRODUCTS,
   canAccessSynastry,
   canUseAdvancedFilters
 };
+
 

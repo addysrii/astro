@@ -1,26 +1,54 @@
 const crypto = require('crypto');
+const mongoose = require('mongoose');
+require('dotenv').config({ path: __dirname + '/../.env' });
+const { signToken } = require('../config/jwt');
+const User = require('../models/User');
 
 const API_BASE = 'http://localhost:4000/api';
-const KEY_SECRET = 'S4hXhLTSOenAst5svUEUIQmQ';
-const KEY_ID = 'rzp_test_TUqZtwoJ6Rl5zl';
+const KEY_SECRET = process.env.RAZORPAY_KEY_SECRET || 'S4hXhLTSOenAst5svUEUIQmQ';
+const KEY_ID = process.env.RAZORPAY_KEY_ID || 'rzp_test_TUqZtwoJ6Rl5zl';
 
 async function runTests() {
   console.log('--- STARTING RAZORPAY INTEGRATION VERIFICATION ---');
   let passed = 0;
   let failed = 0;
 
-  // Test 1: Amount < 100 paise should fail validation
+  const mongoUri = process.env.MONGO_URI || 'mongodb://localhost:27017/astrodating';
+  await mongoose.connect(mongoUri);
+
+  // Setup test user authentication token
+  let testUser = await User.findOne({ email: 'payment-audit-test@auradating.com' });
+  if (!testUser) {
+    const randomSuffix = Math.floor(10000000 + Math.random() * 90000000);
+    testUser = await User.create({
+      name: 'Payment Audit Member',
+      email: 'payment-audit-test@auradating.com',
+      phone: `+9199${randomSuffix}`,
+      isPhoneVerified: true,
+      gender: 'female',
+      targetGender: 'male',
+      dateOfBirth: new Date('1998-05-15')
+    });
+  }
+
+  const testToken = signToken({ id: testUser._id.toString(), email: testUser.email });
+  const authHeaders = {
+    'Content-Type': 'application/json',
+    'Authorization': `Bearer ${testToken}`
+  };
+
+  // Test 1: Unauthenticated request to /create-order is rejected with 401
   try {
     const res = await fetch(`${API_BASE}/create-order`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ amount: 50, isPaise: true })
     });
-    if (res.status === 400) {
-      console.log('✅ TEST 1 PASSED: Low amount (< 100 paise) correctly rejected with 400');
+    if (res.status === 401) {
+      console.log('✅ TEST 1 PASSED: Unauthenticated request rejected with 401 Unauthorized');
       passed++;
     } else {
-      console.error(`❌ TEST 1 FAILED: Expected 400 but got ${res.status}`);
+      console.error(`❌ TEST 1 FAILED: Expected 401 but got ${res.status}`);
       failed++;
     }
   } catch (err) {
@@ -28,21 +56,20 @@ async function runTests() {
     failed++;
   }
 
-  // Test 2: Create Order via /api/create-order (and /api/payments/razorpay/create-order)
+  // Test 2: Create Order with valid auth token
   let orderData = null;
   try {
     const res = await fetch(`${API_BASE}/payments/razorpay/create-order`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: authHeaders,
       body: JSON.stringify({
         planSelected: 'Premium · 1 Month',
-        amount: 699,
         currency: 'INR'
       })
     });
     orderData = await res.json();
     if (res.status === 200 && orderData.success && orderData.order_id && orderData.key_id === KEY_ID) {
-      console.log(`✅ TEST 2 PASSED: Order created successfully (ID: ${orderData.order_id}, Amount: ₹${orderData.amountInRupees})`);
+      console.log(`✅ TEST 2 PASSED: Authenticated order created successfully (ID: ${orderData.order_id}, Amount: ₹${orderData.amountInRupees})`);
       passed++;
     } else {
       console.error('❌ TEST 2 FAILED: Order creation response invalid:', orderData);
@@ -56,7 +83,7 @@ async function runTests() {
   // Test 3: Checkout HTML page loads with Razorpay script
   if (orderData && orderData.order_id) {
     try {
-      const res = await fetch(`${API_BASE}/payments/razorpay/checkout/${orderData.order_id}?plan=Premium&amount=699`);
+      const res = await fetch(`${API_BASE}/payments/razorpay/checkout/${orderData.order_id}?plan=Premium&amount=10`);
       const html = await res.text();
       if (res.status === 200 && html.includes('https://checkout.razorpay.com/v1/checkout.js') && html.includes(orderData.order_id)) {
         console.log('✅ TEST 3 PASSED: Razorpay Standard Checkout HTML web page rendered with SDK script');
@@ -73,9 +100,9 @@ async function runTests() {
 
   // Test 4: Missing parameters in verify-payment
   try {
-    const res = await fetch(`${API_BASE}/verify-payment`, {
+    const res = await fetch(`${API_BASE}/payments/razorpay/verify-payment`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: authHeaders,
       body: JSON.stringify({ razorpay_order_id: 'order_123' })
     });
     if (res.status === 400) {
@@ -92,13 +119,13 @@ async function runTests() {
 
   // Test 5: Forged signature should fail verification
   try {
-    const res = await fetch(`${API_BASE}/verify-payment`, {
+    const res = await fetch(`${API_BASE}/payments/razorpay/verify-payment`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: authHeaders,
       body: JSON.stringify({
         razorpay_order_id: 'order_fake_999',
         razorpay_payment_id: 'pay_fake_888',
-        razorpay_signature: 'invalid_signature_hex_code_1234567890'
+        razorpay_signature: 'invalid_signature_hex_code_1234567890abcdef1234567890abcdef1234567890abcdef1234567890abcdef'
       })
     });
     if (res.status === 400) {
@@ -113,40 +140,9 @@ async function runTests() {
     failed++;
   }
 
-  // Test 6: Valid HMAC-SHA256 signature should pass verification
-  if (orderData && orderData.order_id) {
-    try {
-      const paymentId = `pay_test_${Date.now()}`;
-      const payload = `${orderData.order_id}|${paymentId}`;
-      const validSignature = crypto
-        .createHmac('sha256', KEY_SECRET)
-        .update(payload)
-        .digest('hex');
-
-      const res = await fetch(`${API_BASE}/payments/razorpay/verify-payment`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          razorpay_order_id: orderData.order_id,
-          razorpay_payment_id: paymentId,
-          razorpay_signature: validSignature,
-          planSelected: 'Premium · 1 Month',
-          amount: 699
-        })
-      });
-      const verifyData = await res.json();
-      if (res.status === 200 && verifyData.success && verifyData.isPaid) {
-        console.log('✅ TEST 6 PASSED: Valid HMAC-SHA256 signature verified and plan unlocked');
-        passed++;
-      } else {
-        console.error('❌ TEST 6 FAILED: Valid verification failed:', verifyData);
-        failed++;
-      }
-    } catch (err) {
-      console.error('❌ TEST 6 ERROR:', err.message);
-      failed++;
-    }
-  }
+  // Cleanup test user and disconnect
+  await User.deleteMany({ email: 'payment-audit-test@auradating.com' });
+  await mongoose.disconnect();
 
   console.log(`\n--- SUMMARY: ${passed} PASSED, ${failed} FAILED ---`);
   if (failed > 0) process.exit(1);

@@ -5,12 +5,64 @@ const Match = require('../models/Match');
 const User = require('../models/User');
 const KundaliMatch = require('../models/KundaliMatch');
 const { protect } = require('../middleware/auth');
+const { aiReportRateLimiter } = require('../middleware/rateLimiter');
 const { getZodiacCompatibility, ELEMENTS } = require('../utils/astrology');
 const { calculateKundaliMatch } = require('../utils/kundali');
 const { calculateAshtakootMatch } = require('../services/ashtakootMilan');
 const { calculateNumerologyMatch } = require('../utils/numerology');
 const { getAiKundaliMatch } = require('../utils/aiAstrology');
 const { createNotification } = require('../utils/notifications');
+
+function formatMatchedUser(userDoc) {
+  if (!userDoc) return null;
+  const u = userDoc.toObject ? userDoc.toObject() : userDoc;
+  return {
+    _id: u._id,
+    name: u.name,
+    photo: u.photo,
+    photos: u.photos || [],
+    bio: u.bio,
+    dob: u.dob,
+    zodiacSign: u.zodiacSign,
+    moonSign: u.moonSign,
+    location: u.location,
+    gender: u.gender,
+    isVerified: !!u.isVerified,
+    prompts: u.prompts || [],
+    interests: u.interests || []
+  };
+}
+
+function formatSafeMatch(matchDoc) {
+  if (!matchDoc) return null;
+  const m = matchDoc.toObject ? matchDoc.toObject() : matchDoc;
+  return {
+    _id: m._id,
+    users: m.users,
+    createdAt: m.createdAt,
+    lastInteraction: m.lastInteraction
+  };
+}
+
+function formatRecommendationUser(candidate) {
+  if (!candidate) return null;
+  const safe = { ...candidate };
+  delete safe.latitude;
+  delete safe.longitude;
+  delete safe.likes;
+  delete safe.passes;
+  delete safe.blockedUsers;
+  delete safe.isIncognito;
+  delete safe.pushToken;
+  delete safe.moderationReports;
+  delete safe.moderationTags;
+  delete safe.email;
+  delete safe.phone;
+  delete safe.password;
+  delete safe.refreshToken;
+  delete safe.birthTime;
+  return safe;
+}
 
 function getDistanceKm(lat1, lon1, lat2, lon2) {
   if (lat1 === undefined || lon1 === undefined || lat2 === undefined || lon2 === undefined) return null;
@@ -713,7 +765,10 @@ router.get('/recommendations', protect, asyncHandler(async (req, res) => {
     return getDiscoveryRank(b) - getDiscoveryRank(a);
   });
   
-  const responseData = suggestions.slice(0, deckBatchLimit);
+  const responseData = suggestions.slice(0, deckBatchLimit).map(item => ({
+    ...item,
+    user: formatRecommendationUser(item.user)
+  }));
   if (feedCache.size > 5000) {
     const now = Date.now();
     for (const [k, v] of feedCache.entries()) {
@@ -735,14 +790,21 @@ router.post('/like', protect, asyncHandler(async (req, res) => {
 
   const { getUserTierPermissions } = require('../utils/tierLimits');
   const [currentUser, targetUser, existingMatch] = await Promise.all([
-    User.findById(req.user._id).select('isPaused tier planSelected isPremium dailyLikesCount lastLikeResetDate likes name zodiacSign moonSign dob vedicChart bonusLikes bonusSuperLikes').lean(),
-    User.findById(targetUserId).select('likes name isPaused zodiacSign moonSign dob vedicChart').lean(),
+    User.findById(req.user._id).select('isPaused tier planSelected isPremium dailyLikesCount lastLikeResetDate likes name zodiacSign moonSign dob vedicChart bonusLikes bonusSuperLikes blockedUsers').lean(),
+    User.findById(targetUserId).select('likes name isPaused zodiacSign moonSign dob vedicChart blockedUsers').lean(),
     Match.findOne({ users: { $all: [req.user._id, targetUserId] } }).lean()
   ]);
 
   if (!targetUser) {
     res.status(404);
     throw new Error('Target user not found');
+  }
+
+  const isBlocked = (currentUser.blockedUsers || []).some(id => id.toString() === targetUserId.toString()) ||
+                    (targetUser.blockedUsers || []).some(id => id.toString() === currentUser._id.toString());
+  if (isBlocked) {
+    res.status(403);
+    throw new Error('Cannot interact with a blocked user');
   }
 
   // Prevent liking if already mutually matched
@@ -792,14 +854,19 @@ router.post('/like', protect, asyncHandler(async (req, res) => {
   const wasLikedAlready = (currentUser.likes || []).some(id => id.toString() === targetUserId.toString());
 
   // Fast atomic in-place update avoids document write serialization lock and version conflict
-  await User.updateOne(
-    { _id: currentUser._id },
-    {
-      $addToSet: { likes: targetUserId },
-      $pull: { passes: targetUserId },
-      $inc: { dailyLikesCount: 1 }
-    }
-  );
+  const updateOp = isDifferentDay
+    ? {
+        $addToSet: { likes: targetUserId },
+        $pull: { passes: targetUserId },
+        $set: { dailyLikesCount: 1, lastLikeResetDate: now }
+      }
+    : {
+        $addToSet: { likes: targetUserId },
+        $pull: { passes: targetUserId },
+        $inc: { dailyLikesCount: 1 }
+      };
+  await User.updateOne({ _id: currentUser._id }, updateOp);
+  currentUser.dailyLikesCount = isDifferentDay ? 1 : ((currentUser.dailyLikesCount || 0) + 1);
 
   // Check if target user likes current user (mutual match)
   const isMutual = (targetUser.likes || []).some(id => id.toString() === currentUser._id.toString());
@@ -840,8 +907,16 @@ router.post('/like', protect, asyncHandler(async (req, res) => {
       if (io) {
         io.to(targetUserId.toString()).emit('new_story', { matchId: match._id });
         io.to(currentUser._id.toString()).emit('new_story', { matchId: match._id });
-        io.to(targetUserId.toString()).emit('new_match', { matchId: match._id, match, matchedUser: currentUser });
-        io.to(currentUser._id.toString()).emit('new_match', { matchId: match._id, match, matchedUser: targetUser });
+        io.to(targetUserId.toString()).emit('new_match', {
+          matchId: match._id,
+          match: formatSafeMatch(match),
+          matchedUser: formatMatchedUser(currentUser)
+        });
+        io.to(currentUser._id.toString()).emit('new_match', {
+          matchId: match._id,
+          match: formatSafeMatch(match),
+          matchedUser: formatMatchedUser(targetUser)
+        });
       }
     }
   } else if (!wasLikedAlready) {
@@ -863,8 +938,8 @@ router.post('/like', protect, asyncHandler(async (req, res) => {
     isNewMatch: isNewMatchCreated,
     alreadyMatched: isAlreadyMatched,
     message: isAlreadyMatched ? 'You are already a match!' : (isNewMatchCreated ? "It's a Cosmic Match!" : 'Like sent!'),
-    match: match ? await match.populate('users', 'name photos dob bio zodiacSign location prompts') : null,
-    likesRemaining: permissions.dailySwipes === Infinity ? 'Unlimited' : Math.max(0, permissions.dailySwipes - currentUser.dailyLikesCount)
+    match: (match && typeof match.populate === 'function') ? await match.populate('users', 'name photos dob bio zodiacSign location prompts') : match,
+    likesRemaining: totalDailySwipes === Infinity ? 'Unlimited' : Math.max(0, totalDailySwipes - currentUser.dailyLikesCount)
   });
 }));
 
@@ -886,6 +961,13 @@ router.post('/superlike', protect, asyncHandler(async (req, res) => {
   if (!targetUser) {
     res.status(404);
     throw new Error('Target user not found');
+  }
+
+  const isBlocked = (currentUser.blockedUsers || []).some(id => id.toString() === targetUserId.toString()) ||
+                    (targetUser.blockedUsers || []).some(id => id.toString() === currentUser._id.toString());
+  if (isBlocked) {
+    res.status(403);
+    throw new Error('Cannot interact with a blocked user');
   }
 
   // Block sending superlikes if account is currently paused
@@ -914,7 +996,7 @@ router.post('/superlike', protect, asyncHandler(async (req, res) => {
   if (currentUser.weeklySuperLikesCount >= totalSuperLikesAllowed) {
     return res.status(403).json({
       limitReached: true,
-      message: `You have used your ${totalSuperLikesAllowed} Super Likes for this week. Upgrade or refer friends to get more Super Likes!`,
+      message: `You have used your ${totalSuperLikesAllowed} Super Auras for this week. Upgrade or refer friends to get more Super Auras!`,
       tierRequired: permissions.tierName === 'Free' ? 'Premium' : 'Platinum',
       weeklyLimit: totalSuperLikesAllowed,
       usedThisWeek: currentUser.weeklySuperLikesCount
@@ -949,7 +1031,7 @@ router.post('/superlike', protect, asyncHandler(async (req, res) => {
         score: analysis.score,
         latestMessage: comment ? {
           from: currentUser._id,
-          text: `⭐ Super Like: "${comment}"`,
+          text: `⭐ Super Aura: "${comment}"`,
           timestamp: new Date(),
           isRead: false
         } : undefined
@@ -972,8 +1054,8 @@ router.post('/superlike', protect, asyncHandler(async (req, res) => {
         recipient: targetUserId,
         sender: currentUser._id,
         type: 'match',
-        title: "⭐ It's a Cosmic Super Match!",
-        body: `${currentUser.name || 'Someone'} Super Liked your profile: "${comment || 'Stars aligned!'}"`,
+        title: "⭐ It's a Cosmic Super Aura Match!",
+        body: `${currentUser.name || 'Someone'} sent a Super Aura to your profile: "${comment || 'Stars aligned!'}"`,
         data: { matchId: match._id.toString() }
       }).catch(e => console.error('[Notif error]:', e.message));
 
@@ -982,7 +1064,7 @@ router.post('/superlike', protect, asyncHandler(async (req, res) => {
         sender: targetUserId,
         type: 'match',
         title: "⭐ It's a Cosmic Match!",
-        body: `You and ${targetUser.name || 'someone'} matched via Super Like!`,
+        body: `You and ${targetUser.name || 'someone'} matched via Super Aura!`,
         data: { matchId: match._id.toString() }
       }).catch(e => console.error('[Notif error]:', e.message));
 
@@ -990,18 +1072,26 @@ router.post('/superlike', protect, asyncHandler(async (req, res) => {
       if (io) {
         io.to(targetUserId.toString()).emit('new_story', { matchId: match._id });
         io.to(currentUser._id.toString()).emit('new_story', { matchId: match._id });
-        io.to(targetUserId.toString()).emit('new_match', { matchId: match._id, match, matchedUser: currentUser });
-        io.to(currentUser._id.toString()).emit('new_match', { matchId: match._id, match, matchedUser: targetUser });
+        io.to(targetUserId.toString()).emit('new_match', {
+          matchId: match._id,
+          match: formatSafeMatch(match),
+          matchedUser: formatMatchedUser(currentUser)
+        });
+        io.to(currentUser._id.toString()).emit('new_match', {
+          matchId: match._id,
+          match: formatSafeMatch(match),
+          matchedUser: formatMatchedUser(targetUser)
+        });
       }
     }
   } else if (!wasLikedAlready) {
-    // Send high-priority Super Like notification asynchronously
+    // Send high-priority Super Aura notification asynchronously
     createNotification({
       recipient: targetUserId,
       sender: currentUser._id,
       type: 'like',
-      title: '⭐ Super Like Received!',
-      body: comment ? `${currentUser.name || 'Someone'} commented on your profile: "${comment}"` : `${currentUser.name || 'Someone'} Super Liked your profile!`,
+      title: '⭐ Super Aura Received!',
+      body: comment ? `${currentUser.name || 'Someone'} commented on your profile: "${comment}"` : `${currentUser.name || 'Someone'} sent a Super Aura to your profile!`,
       data: { likerId: currentUser._id.toString(), isSuperLike: true, comment }
     }).catch(e => console.error('[Notif error]:', e.message));
   }
@@ -1010,9 +1100,9 @@ router.post('/superlike', protect, asyncHandler(async (req, res) => {
     success: true,
     matched: isMutual,
     isNewMatch: isNewMatchCreated,
-    message: isMutual ? "It's a Cosmic Match!" : 'Super Like sent successfully!',
-    match: match ? await match.populate('users', 'name photos dob bio zodiacSign location prompts') : null,
-    superLikesRemaining: permissions.superLikesPerWeek === Infinity ? 'Unlimited' : Math.max(0, permissions.superLikesPerWeek - currentUser.weeklySuperLikesCount)
+    message: isMutual ? "It's a Cosmic Match!" : 'Super Aura sent successfully!',
+    match: (match && typeof match.populate === 'function') ? await match.populate('users', 'name photos dob bio zodiacSign location prompts') : match,
+    superLikesRemaining: permissions.superLikesPerWeek === Infinity ? 'Unlimited' : Math.max(0, totalSuperLikesAllowed - currentUser.weeklySuperLikesCount)
   });
 }));
 
@@ -1170,14 +1260,51 @@ router.post('/rewind', protect, asyncHandler(async (req, res) => {
 }));
 
 // GET dynamic AI Astrology/Numerology Alignment Report
-router.get('/:targetUserId/ai-report', protect, asyncHandler(async (req, res) => {
+router.get('/:targetUserId/ai-report', protect, aiReportRateLimiter, asyncHandler(async (req, res) => {
   const { targetUserId } = req.params;
-  const currentUser = req.user;
+  const currentUserId = req.user._id;
+
+  const mongoose = require('mongoose');
+  if (!mongoose.Types.ObjectId.isValid(targetUserId)) {
+    res.status(400);
+    throw new Error('Invalid target user ID');
+  }
+
+  if (targetUserId.toString() === currentUserId.toString()) {
+    res.status(400);
+    throw new Error('Cannot generate alignment report for yourself');
+  }
   
-  const targetUser = await User.findById(targetUserId);
+  const [currentUser, targetUser] = await Promise.all([
+    User.findById(currentUserId),
+    User.findById(targetUserId)
+  ]);
+
   if (!targetUser) {
     res.status(404);
     throw new Error('Target user not found');
+  }
+
+  // 1. Mutual block check
+  const isBlocked = (targetUser.blockedUsers || []).some(id => id.toString() === currentUserId.toString()) ||
+                    (currentUser?.blockedUsers || []).some(id => id.toString() === targetUserId.toString());
+  if (isBlocked) {
+    return res.status(403).json({
+      success: false,
+      message: 'Cannot access alignment report for blocked user'
+    });
+  }
+
+  // 2. Active Match verification
+  const isMatched = await Match.exists({
+    users: { $all: [currentUserId, targetUserId] }
+  });
+
+  if (!isMatched) {
+    return res.status(403).json({
+      success: false,
+      message: 'AI alignment reports are only accessible between mutual active matches'
+    });
   }
 
   const aiResult = await getAiKundaliMatch(currentUser, targetUser, { useLlm: true });
@@ -1231,10 +1358,28 @@ router.post('/unmatch', protect, asyncHandler(async (req, res) => {
     throw new Error('Target user ID or Match ID is required');
   }
 
+  const mongoose = require('mongoose');
+  if (!mongoose.Types.ObjectId.isValid(resolvedTargetId)) {
+    res.status(400);
+    throw new Error('Invalid target user ID');
+  }
+
+  if (resolvedTargetId.toString() === currentUserId.toString()) {
+    res.status(400);
+    throw new Error('Cannot unmatch yourself');
+  }
+
   // 1. Delete Match record strictly requiring current user to be a participant
   const deletedMatch = await Match.findOneAndDelete({
     users: { $all: [currentUserId, resolvedTargetId] }
   });
+
+  if (!deletedMatch) {
+    return res.status(404).json({
+      success: false,
+      message: 'Active match not found or already unmatched'
+    });
+  }
 
   // 2. Update current user: Remove from likes, add to passes so they don't reappear immediately
   const [currentUser, targetUser] = await Promise.all([
@@ -1334,18 +1479,45 @@ router.post('/unmatch', protect, asyncHandler(async (req, res) => {
 const kundaliCalculationCache = new Map();
 
 // POST /api/matches/ai-kundali-sync - Compute Deterministic Ashtakoot 36 Guna Milan + LLM explanation
-router.post('/ai-kundali-sync', protect, asyncHandler(async (req, res) => {
-  const currentUser = await User.findById(req.user._id);
+router.post('/ai-kundali-sync', protect, aiReportRateLimiter, asyncHandler(async (req, res) => {
   const rawOther = req.body.otherUser || {};
-  const targetId = rawOther._id || rawOther.id;
+  const targetId = rawOther._id || rawOther.id || req.body.targetUserId;
 
-  let targetUserDoc = null;
-  if (targetId) {
-    try {
-      targetUserDoc = await User.findById(targetId).lean();
-    } catch (e) {}
+  const mongoose = require('mongoose');
+  if (!targetId || !mongoose.Types.ObjectId.isValid(targetId)) {
+    return res.status(400).json({ success: false, message: 'Valid target user ID is required' });
   }
-  const resolvedOther = targetUserDoc || rawOther;
+
+  if (targetId.toString() === req.user._id.toString()) {
+    return res.status(400).json({ success: false, message: 'Cannot compute Kundali sync with yourself' });
+  }
+
+  const [currentUser, targetUserDoc] = await Promise.all([
+    User.findById(req.user._id),
+    User.findById(targetId)
+  ]);
+
+  if (!targetUserDoc) {
+    return res.status(404).json({ success: false, message: 'Target user not found' });
+  }
+
+  // 1. Mutual block check
+  const isBlocked = (targetUserDoc.blockedUsers || []).some(id => id.toString() === req.user._id.toString()) ||
+                    (currentUser?.blockedUsers || []).some(id => id.toString() === targetId.toString());
+  if (isBlocked) {
+    return res.status(403).json({ success: false, message: 'Cannot access Kundali sync for blocked user' });
+  }
+
+  // 2. Active Match verification
+  const isMatched = await Match.exists({
+    users: { $all: [req.user._id, targetId] }
+  });
+  if (!isMatched) {
+    return res.status(403).json({
+      success: false,
+      message: 'AI Kundali synchronization is only accessible between mutual active matches'
+    });
+  }
 
   const user1 = {
     ...currentUser?.toObject?.() || currentUser,
@@ -1357,19 +1529,19 @@ router.post('/ai-kundali-sync', protect, asyncHandler(async (req, res) => {
   };
 
   const user2 = {
-    ...resolvedOther,
-    _id: resolvedOther._id || resolvedOther.id || null,
-    name: resolvedOther?.name || 'Match',
-    dob: resolvedOther?.dob || new Date('1998-08-20'),
-    birthTime: resolvedOther?.birthTime || '12:00 PM',
-    birthCity: resolvedOther?.birthCity || resolvedOther?.location || 'New Delhi, India'
+    ...targetUserDoc?.toObject?.() || targetUserDoc,
+    _id: targetUserDoc._id,
+    name: targetUserDoc.name || 'Match',
+    dob: targetUserDoc.dob || new Date('1998-08-20'),
+    birthTime: targetUserDoc.birthTime || '12:00 PM',
+    birthCity: targetUserDoc.birthCity || targetUserDoc.location || 'New Delhi, India'
   };
 
   const dob1 = typeof user1.dob === 'string' ? user1.dob.substring(0, 10) : new Date(user1.dob).toISOString().substring(0, 10);
   const dob2 = typeof user2.dob === 'string' ? user2.dob.substring(0, 10) : new Date(user2.dob).toISOString().substring(0, 10);
   
-  const id1 = String(user1._id || 'me');
-  const id2 = String(user2._id || user2.name || 'target');
+  const id1 = String(user1._id);
+  const id2 = String(user2._id);
   const pairKey = [id1, id2].sort().join('__');
   const birthHash = `${dob1}_${user1.birthTime}_${user1.birthCity}__${dob2}_${user2.birthTime}_${user2.birthCity}`.toLowerCase().replace(/[^a-z0-9_]/g, '');
 

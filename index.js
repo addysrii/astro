@@ -33,6 +33,8 @@ if (process.env.NODE_ENV !== 'production' && !process.env.LOAD_TEST) {
 app.use(cors());
 app.use(express.json({ limit: '50mb', verify: (req, res, buf) => { req.rawBody = buf; } }));
 app.use(express.urlencoded({ limit: '50mb', extended: true }));
+const { mongoSanitize } = require('./middleware/mongoSanitize');
+app.use(mongoSanitize);
 
 // Connect to MongoDB
 connectDB();
@@ -45,30 +47,132 @@ const io = new Server(server, {
   }
 });
 
+// Configure Socket.IO multi-instance adapter if Redis is configured
+if (process.env.REDIS_URL) {
+  try {
+    const { createAdapter } = require('@socket.io/redis-adapter');
+    const { createClient } = require('redis');
+    const pubClient = createClient({ url: process.env.REDIS_URL });
+    const subClient = pubClient.duplicate();
+    Promise.all([pubClient.connect(), subClient.connect()]).then(() => {
+      io.adapter(createAdapter(pubClient, subClient));
+      console.log('[Socket.IO] Redis adapter active for multi-instance event routing.');
+    }).catch(rErr => {
+      console.error('[Socket.IO] Redis adapter connection error:', rErr.message);
+    });
+  } catch (adapterErr) {
+    console.warn('[Socket.IO] Redis adapter package not found. Multi-instance event routing requires @socket.io/redis-adapter.');
+  }
+} else {
+  // Explicitly document the single-instance operational boundary
+  if (process.env.NODE_ENV === 'production') {
+    console.warn('[Socket.IO] NOTICE: In-memory adapter active. Real-time events are confined to a single process. Multi-instance scaling on Render requires REDIS_URL.');
+  }
+}
+
 // Store io instance on app to use in routers
 app.set('io', io);
 const { setSocketIO } = require('./utils/notifications');
 setSocketIO(io);
 
+// Socket.io Handshake Authentication & Authorization Middleware
+const { verifyToken } = require('./config/jwt');
+const User = require('./models/User');
+const Match = require('./models/Match');
+
+io.use(async (socket, next) => {
+  const token = socket.handshake.auth?.token ||
+                (socket.handshake.headers?.authorization && socket.handshake.headers.authorization.replace(/^Bearer\s+/i, '')) ||
+                socket.handshake.query?.token;
+
+  if (!token) {
+    return next(new Error('Authentication required: Token missing in handshake'));
+  }
+
+  try {
+    const decoded = verifyToken(token);
+    const userId = (decoded.id || decoded._id || decoded.userId)?.toString();
+    if (!userId) {
+      return next(new Error('Authentication failed: Invalid token payload'));
+    }
+
+    // Load user from database to verify active account and session validity
+    const user = await User.findById(userId).select('currentSessionId isBanned');
+    if (!user) {
+      return next(new Error('Authentication failed: User account not found'));
+    }
+
+    if (user.isBanned) {
+      return next(new Error('Authentication failed: Account has been suspended'));
+    }
+
+    // Verify session ID matches active session (single-device & logout invalidation)
+    if (user.currentSessionId && (!decoded.sessionId || user.currentSessionId !== decoded.sessionId)) {
+      return next(new Error('Authentication failed: Session expired or revoked. Please log in again.'));
+    }
+
+    socket.userId = userId;
+    next();
+  } catch (err) {
+    return next(new Error(err.message || 'Authentication failed: Invalid or expired token'));
+  }
+});
+
 io.on('connection', (socket) => {
+  // Automatically join authenticated user to their own private room
+  if (socket.userId) {
+    socket.join(socket.userId);
+  }
+
+  // Strictly enforce that users can only join their own room
   socket.on('join', (userId) => {
-    if (userId) {
-      const uIdStr = userId.toString();
-      socket.userId = uIdStr;
-      socket.join(uIdStr);
+    if (userId && socket.userId && userId.toString() === socket.userId) {
+      socket.join(socket.userId);
     }
   });
 
-  socket.on('typing', ({ from, to }) => {
-    if (to) {
-      socket.to(to.toString()).emit('typing', { from });
+  // Authorized typing indicator: validates recipient format, mutual match, and block status
+  socket.on('typing', async ({ to }) => {
+    if (!to || !socket.userId || !mongoose.Types.ObjectId.isValid(to) || to.toString() === socket.userId) {
+      return;
     }
+    try {
+      const [isMatched, currentUser, targetUser] = await Promise.all([
+        Match.exists({ users: { $all: [socket.userId, to] } }),
+        User.findById(socket.userId).select('blockedUsers').lean(),
+        User.findById(to).select('blockedUsers').lean()
+      ]);
+
+      if (!isMatched || !currentUser || !targetUser) return;
+
+      const isBlocked = (currentUser.blockedUsers && currentUser.blockedUsers.some(id => id.toString() === to.toString())) ||
+                        (targetUser.blockedUsers && targetUser.blockedUsers.some(id => id.toString() === socket.userId));
+      if (isBlocked) return;
+
+      socket.to(to.toString()).emit('typing', { from: socket.userId });
+    } catch (_) {}
   });
 
-  socket.on('stop_typing', ({ from, to }) => {
-    if (to) {
-      socket.to(to.toString()).emit('stop_typing', { from });
+  // Authorized stop typing indicator: validates recipient format, mutual match, and block status
+  socket.on('stop_typing', async ({ to }) => {
+    if (!to || !socket.userId || !mongoose.Types.ObjectId.isValid(to) || to.toString() === socket.userId) {
+      return;
     }
+    try {
+      const [isMatched, currentUser, targetUser] = await Promise.all([
+        Match.exists({ users: { $all: [socket.userId, to] } }),
+        User.findById(socket.userId).select('blockedUsers').lean(),
+        User.findById(to).select('blockedUsers').lean()
+      ]);
+
+      if (!isMatched || !currentUser || !targetUser) return;
+
+      const isBlocked = (currentUser.blockedUsers && currentUser.blockedUsers.some(id => id.toString() === to.toString())) ||
+                        (targetUser.blockedUsers && targetUser.blockedUsers.some(id => id.toString() === socket.userId));
+      if (isBlocked) return;
+
+      socket.to(to.toString()).emit('stop_typing', { from: socket.userId });
+    } catch (_) {}
   });
 });
 
@@ -157,4 +261,97 @@ app.use((err, req, res, next) => {
 });
 
 const PORT = process.env.PORT || 4000;
-server.listen(PORT, () => console.log(`Server listening on port ${PORT}`));
+server.listen(PORT, () => {
+  console.log(`Server listening on port ${PORT}`);
+  if (process.env.NODE_ENV !== 'test') {
+    const { startSubscriptionExpiryCron } = require('./services/subscriptionExpiryWorker');
+    startSubscriptionExpiryCron({ intervalMs: 10 * 60 * 1000 });
+  }
+});
+
+// ── Graceful Shutdown Infrastructure ─────────────────────────────────────────
+let isShuttingDown = false;
+
+const gracefulShutdown = async (signal = 'SIGTERM', options = {}) => {
+  if (isShuttingDown) {
+    console.log(`[Process] Shutdown already in progress. Ignoring duplicate signal: ${signal}`);
+    return { status: 'already_shutting_down' };
+  }
+  isShuttingDown = true;
+  console.log(`[Process] Received ${signal}. Initiating graceful shutdown...`);
+
+  const exitProcess = options.exitProcess !== undefined ? options.exitProcess : true;
+  const timeoutMs = options.timeoutMs || 10000;
+
+  // Bounded force-termination safety timer
+  const forceTimer = setTimeout(() => {
+    console.error(`[Process] Force shutdown triggered: in-flight operations exceeded ${timeoutMs}ms drain period.`);
+    if (exitProcess) {
+      process.exit(1);
+    }
+  }, timeoutMs);
+  if (forceTimer.unref) forceTimer.unref();
+
+  // 1. Stop background recurring jobs
+  try {
+    const { stopSubscriptionExpiryCron } = require('./services/subscriptionExpiryWorker');
+    stopSubscriptionExpiryCron();
+    console.log('[Worker] Stopped subscription expiry worker.');
+  } catch (workerErr) {
+    console.error('[Worker] Error stopping subscription worker:', workerErr.message);
+  }
+
+  // 2. Stop accepting new Socket.IO connections & disconnect active sockets
+  try {
+    if (io) {
+      if (typeof io.disconnectSockets === 'function') {
+        io.disconnectSockets(true);
+      }
+      await new Promise((resolve) => io.close(() => resolve()));
+      console.log('[Socket.IO] Closed all socket connections cleanly.');
+    }
+  } catch (ioErr) {
+    console.error('[Socket.IO] Error closing Socket.IO:', ioErr.message);
+  }
+
+  // 3. Stop accepting new HTTP connections and drain in-flight requests
+  try {
+    if (server && server.listening) {
+      if (typeof server.closeIdleConnections === 'function') {
+        server.closeIdleConnections();
+      }
+      await new Promise((resolve) => server.close(() => resolve()));
+      console.log('[HTTP Server] Drained in-flight requests and closed listeners.');
+    }
+  } catch (httpErr) {
+    console.error('[HTTP Server] Error closing server:', httpErr.message);
+  }
+
+  // 4. Close MongoDB connection pool cleanly
+  try {
+    const mongoose = require('mongoose');
+    if (mongoose.connection && mongoose.connection.readyState !== 0) {
+      await mongoose.connection.close(false);
+      console.log('[MongoDB] Closed connection pool cleanly.');
+    }
+  } catch (dbErr) {
+    console.error('[MongoDB] Error closing MongoDB connection:', dbErr.message);
+  }
+
+  clearTimeout(forceTimer);
+  console.log('[Process] Graceful shutdown completed cleanly.');
+  if (exitProcess) {
+    process.exit(0);
+  }
+  return { status: 'shutdown_complete' };
+};
+
+process.on('SIGTERM', () => gracefulShutdown('SIGTERM'));
+process.on('SIGINT', () => gracefulShutdown('SIGINT'));
+
+module.exports = {
+  app,
+  server,
+  io,
+  gracefulShutdown
+};

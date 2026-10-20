@@ -5,7 +5,8 @@ const User = require('../models/User');
 const Notification = require('../models/Notification');
 const { protect } = require('../middleware/auth');
 const { getZodiacSign } = require('../utils/astrology');
-const { getUserTierPermissions } = require('../utils/tierLimits');
+const { getUserTierPermissions, isSubscriptionActive } = require('../utils/tierLimits');
+const { blockRateLimiter } = require('../middleware/rateLimiter');
 const { generateUniqueReferralCode } = require('../utils/referral');
 
 router.get('/me', protect, asyncHandler(async (req, res) => {
@@ -135,6 +136,10 @@ router.put('/me', protect, asyncHandler(async (req, res) => {
   if (Array.isArray(updates.photos)) {
     const uniquePhotos = [...new Set(updates.photos.map(p => (typeof p === 'string' ? p.trim() : '')).filter(Boolean))];
     const validNewPhotos = uniquePhotos.filter(isValidCloudPhoto);
+    if (validNewPhotos.length > 9) {
+      res.status(400);
+      throw new Error('Profile photo quota exceeded. Maximum allowed is 9 photos.');
+    }
 
     if (validNewPhotos.length > 0) {
       const existingUser = await User.findById(req.user._id).select('photos isVerified');
@@ -256,7 +261,7 @@ router.put('/me', protect, asyncHandler(async (req, res) => {
             sender: existingUser._id,
             type: 'system',
             title: '🎁 Referral Bonus Unlocked!',
-            body: `${existingUser.name || 'A friend'} joined using your code ${cleanRef}! You received +3 Super Likes & +10 Swipes.`,
+            body: `${existingUser.name || 'A friend'} joined using your code ${cleanRef}! You received +3 Super Auras & +10 Swipes.`,
             data: { type: 'referral_reward', refereeId: existingUser._id }
           });
         } catch (_) {}
@@ -326,50 +331,21 @@ router.post('/verify-email-otp', protect, asyncHandler(async (req, res) => {
   res.json({ success: true, message: 'Email address updated & verified!', user: userObj });
 }));
 
-// DELETE /api/users/me - Permanently Delete Account & Associated Data from MongoDB
+// DELETE /api/users/me - Permanently Delete Account & Associated Data from MongoDB and Cloudinary
 router.delete('/me', protect, asyncHandler(async (req, res) => {
   const userId = req.user._id;
   const { reason, feedback } = req.body || {};
 
-  // Store deletion reason and user feedback in MongoDB
-  try {
-    const DeletionReason = require('../models/DeletionReason');
-    await DeletionReason.create({
-      userId: userId.toString(),
-      userName: req.user.name || '',
-      userEmail: req.user.email || '',
-      userPhone: req.user.phone || '',
-      userTier: req.user.tier || req.user.subscriptionTier || 'free',
-      reason: (reason && typeof reason === 'string' && reason.trim()) ? reason.trim() : 'Not specified',
-      feedback: (feedback && typeof feedback === 'string') ? feedback.trim() : '',
-      createdAt: new Date(),
-    });
-    console.log(`[Account Deletion] Stored feedback for user ${userId}: reason="${reason || 'Not specified'}"`);
-  } catch (logErr) {
-    console.error('[Account Deletion] Failed to store deletion reason:', logErr.message);
-  }
+  const { deleteUserAccount } = require('../services/accountDeletionService');
+  const result = await deleteUserAccount(userId, { reason, feedback });
 
-  // 1. Delete all matches involving this user
-  const Match = require('../models/Match');
-  await Match.deleteMany({ users: userId });
-
-  // 2. Delete all messages sent by or received by this user
-  const Message = require('../models/Message');
-  await Message.deleteMany({ $or: [{ from: userId }, { to: userId }] });
-
-  // 3. Remove user from other users' blockedUsers lists
-  await User.updateMany(
-    { blockedUsers: userId },
-    { $pull: { blockedUsers: userId } }
-  );
-
-  // 4. Delete the User document from MongoDB database
-  await User.findByIdAndDelete(userId);
-
-  console.log(`[Account Deletion] User ${userId} (${req.user.name || req.user.email || req.user.phone}) deleted permanently from MongoDB database.`);
-
-  res.json({ success: true, message: 'Account permanently deleted from MongoDB.' });
+  res.json({
+    success: true,
+    message: 'Account and associated assets permanently deleted.',
+    result
+  });
 }));
+
 
 // POST /api/users/pause - Toggle or set pause status on account (Hinge-style Pause)
 router.post('/pause', protect, asyncHandler(async (req, res) => {
@@ -411,21 +387,39 @@ function normalizeModerationTag(reason, actionType = 'REPORT') {
 }
 
 // POST /api/users/block
-router.post('/block', protect, asyncHandler(async (req, res) => {
+router.post('/block', protect, blockRateLimiter, asyncHandler(async (req, res) => {
   const { targetUserId, reason, comments } = req.body;
   if (!targetUserId) {
     res.status(400);
     throw new Error('Target user ID is required');
   }
 
-  const currentUser = await User.findById(req.user._id);
-  const isAlreadyBlocked = (currentUser.blockedUsers || []).some(id => id.toString() === targetUserId.toString());
-  if (!isAlreadyBlocked) {
-    currentUser.blockedUsers.push(targetUserId);
-    await currentUser.save();
+  const mongoose = require('mongoose');
+  if (!mongoose.Types.ObjectId.isValid(targetUserId)) {
+    res.status(400);
+    throw new Error('Invalid target user ID');
   }
 
-  // Record moderation block tag on target user profile
+  if (targetUserId.toString() === req.user._id.toString()) {
+    res.status(400);
+    throw new Error('You cannot block your own account');
+  }
+
+  const currentUser = await User.findById(req.user._id);
+  const isAlreadyBlocked = (currentUser.blockedUsers || []).some(id => id.toString() === targetUserId.toString());
+  
+  if (isAlreadyBlocked) {
+    return res.json({
+      success: true,
+      message: 'User is already blocked',
+      alreadyBlocked: true
+    });
+  }
+
+  currentUser.blockedUsers.push(targetUserId);
+  await currentUser.save();
+
+  // Record moderation block tag on target user profile ONLY for new blocks
   const tag = normalizeModerationTag(reason || 'Blocked', 'BLOCK');
   const targetUser = await User.findById(targetUserId);
   if (targetUser) {
@@ -443,9 +437,8 @@ router.post('/block', protect, asyncHandler(async (req, res) => {
       createdAt: new Date()
     });
     targetUser.blockCount = (targetUser.blockCount || 0) + 1;
-    if (targetUser.blockCount >= 5) {
-      targetUser.isFlagged = true;
-    }
+    // Security policy: User blocks are an individual privacy control and do NOT automatically
+    // flag or shadowban accounts. Flagging requires verified report consensus or human review.
     await targetUser.save();
   }
 
@@ -458,32 +451,87 @@ router.post('/block', protect, asyncHandler(async (req, res) => {
   res.json({ success: true, message: 'User blocked and unmatched successfully' });
 }));
 
+const { createRateLimiter } = require('../middleware/rateLimiter');
+const ModerationReport = require('../models/ModerationReport');
+
+// Rate limiters for user reporting abuse prevention
+const userReportRateLimiter = createRateLimiter({
+  windowMs: 15 * 60 * 1000,
+  max: 10,
+  message: 'Too many report requests submitted. Please try again later.',
+  keyGenerator: (req) => `user_report_${req.user?._id || req.ip}`
+});
+
+const targetReportRateLimiter = createRateLimiter({
+  windowMs: 15 * 60 * 1000,
+  max: 3,
+  message: 'Too many reports submitted for this specific user. Please try again later.',
+  keyGenerator: (req) => `target_report_${req.user?._id || req.ip}_${req.body?.targetUserId || 'unknown'}`
+});
+
 // POST /api/users/report
-router.post('/report', protect, asyncHandler(async (req, res) => {
+router.post('/report', protect, userReportRateLimiter, targetReportRateLimiter, asyncHandler(async (req, res) => {
   const { targetUserId, reason, comments } = req.body;
   if (!targetUserId || !reason) {
     res.status(400);
     throw new Error('Target user ID and reason are required');
   }
 
+  // Prevent self-reporting
+  if (req.user._id.toString() === String(targetUserId).trim()) {
+    res.status(400);
+    throw new Error('You cannot report your own account');
+  }
+
+  const targetUser = await User.findById(targetUserId);
+  if (!targetUser) {
+    res.status(404);
+    throw new Error('Target user not found');
+  }
+
+  // Pre-check for duplicate report
+  const existingReport = await ModerationReport.findOne({
+    targetUser: targetUserId,
+    reporter: req.user._id,
+    actionType: 'REPORT'
+  }).lean();
+
+  if (existingReport || (targetUser.moderationReports || []).some(
+    r => r.actionType === 'REPORT' && r.reporter && r.reporter.toString() === req.user._id.toString()
+  )) {
+    return res.status(409).json({
+      success: false,
+      duplicate: true,
+      message: 'You have already submitted a report for this user. Our moderation team is reviewing it.'
+    });
+  }
+
   const tag = normalizeModerationTag(reason, 'REPORT');
+
+  // Asynchronous non-blocking structured log entry
+  const logEntry = {
+    timestamp: new Date().toISOString(),
+    tag,
+    reporterId: req.user._id.toString(),
+    reportedUserId: targetUserId.toString(),
+    reason,
+    comments: comments || 'None'
+  };
+  console.log(`[Safety Report] ${JSON.stringify(logEntry)}`);
+
   const fs = require('fs');
   const path = require('path');
   const reportLogPath = path.join(__dirname, '../reports.log');
-  const reportEntry = `${new Date().toISOString()} | Tag: [${tag}] | Reporter: ${req.user._id} | Reported: ${targetUserId} | Reason: ${reason} | Comments: ${comments || 'None'}\n`;
+  fs.promises.appendFile(
+    reportLogPath,
+    `${logEntry.timestamp} | Tag: [${tag}] | Reporter: ${logEntry.reporterId} | Reported: ${logEntry.reportedUserId} | Reason: ${reason} | Comments: ${logEntry.comments}\n`
+  ).catch(err => console.error('[Safety Report Log Error]', err.message));
 
-  fs.appendFileSync(reportLogPath, reportEntry);
-  console.log(`[Safety Report] ${reportEntry.trim()}`);
-
-  // Save moderation report & tag to target user profile for fraud/spam tracking
-  const targetUser = await User.findById(targetUserId);
-  if (targetUser) {
-    targetUser.moderationTags = targetUser.moderationTags || [];
-    if (!targetUser.moderationTags.includes(tag)) {
-      targetUser.moderationTags.push(tag);
-    }
-    targetUser.moderationReports = targetUser.moderationReports || [];
-    targetUser.moderationReports.push({
+  // Atomic insert into ModerationReport with unique compound index protection
+  let newReportDoc;
+  try {
+    newReportDoc = await ModerationReport.create({
+      targetUser: targetUserId,
       reporter: req.user._id,
       actionType: 'REPORT',
       reason,
@@ -491,14 +539,52 @@ router.post('/report', protect, asyncHandler(async (req, res) => {
       comments: comments || '',
       createdAt: new Date()
     });
-    targetUser.reportCount = (targetUser.reportCount || 0) + 1;
-    
-    // Auto-flag high-risk accounts
-    if (targetUser.reportCount >= 2 || ['SPAM_SCAM', 'FAKE_PROFILE', 'UNDERAGE_FLAG'].includes(tag)) {
-      targetUser.isFlagged = true;
+  } catch (createErr) {
+    // Unique compound index violation (E11000) caught under high concurrency
+    if (createErr.code === 11000 || createErr.message?.includes('E11000')) {
+      return res.status(409).json({
+        success: false,
+        duplicate: true,
+        message: 'You have already submitted a report for this user. Our moderation team is reviewing it.'
+      });
     }
-    await targetUser.save();
+    throw createErr;
   }
+
+  // Calculate distinct reporter counts directly from dedicated ModerationReport collection
+  const [distinctReportCount, distinctUnderageCount] = await Promise.all([
+    ModerationReport.countDocuments({ targetUser: targetUserId, actionType: 'REPORT' }),
+    ModerationReport.countDocuments({ targetUser: targetUserId, actionType: 'REPORT', tag: 'UNDERAGE_FLAG' })
+  ]);
+
+  // Consensus threshold: 3 distinct reporters or 2 distinct reports for UNDERAGE_FLAG
+  const shouldFlag = distinctReportCount >= 3 || distinctUnderageCount >= 2;
+
+  // Atomic update on Target User profile (prevents lost updates under concurrent submissions)
+  const userUpdate = {
+    $set: {
+      reportCount: distinctReportCount,
+      ...(shouldFlag ? { isFlagged: true } : {})
+    },
+    $addToSet: {
+      moderationTags: tag
+    },
+    $push: {
+      moderationReports: {
+        $each: [{
+          reporter: req.user._id,
+          actionType: 'REPORT',
+          reason,
+          tag,
+          comments: comments || '',
+          createdAt: newReportDoc.createdAt
+        }],
+        $slice: -50 // Retain last 50 reports for backward compatibility without unbounded document growth
+      }
+    }
+  };
+
+  const updatedTargetUser = await User.findByIdAndUpdate(targetUserId, userUpdate, { new: true });
 
   // Automatically add the reported user to the blocklist for safety
   const currentUser = await User.findById(req.user._id);
@@ -514,19 +600,56 @@ router.post('/report', protect, asyncHandler(async (req, res) => {
     });
   }
 
-  res.json({ success: true, message: 'User reported and blocked successfully', tag });
+  res.json({
+    success: true,
+    message: 'User reported and blocked successfully',
+    tag,
+    reportCount: updatedTargetUser ? updatedTargetUser.reportCount : distinctReportCount
+  });
 }));
 
 // GET /api/users/compatibilities/:targetUserId
 router.get('/compatibilities/:targetUserId', protect, asyncHandler(async (req, res) => {
-  const targetUser = await User.findById(req.params.targetUserId);
+  const { targetUserId } = req.params;
+  const mongoose = require('mongoose');
+  if (!mongoose.Types.ObjectId.isValid(targetUserId)) {
+    res.status(404);
+    throw new Error('Target user not found');
+  }
+
+  const [targetUser, currentUser] = await Promise.all([
+    User.findById(targetUserId).select('blockedUsers'),
+    User.findById(req.user._id)
+  ]);
+
   if (!targetUser) {
     res.status(404);
     throw new Error('Target user not found');
   }
 
+  // Mutual block check
+  const isBlocked = (targetUser.blockedUsers || []).some(id => id.toString() === currentUser._id.toString()) ||
+                    (currentUser?.blockedUsers || []).some(id => id.toString() === targetUserId.toString());
+  if (isBlocked) {
+    res.status(403);
+    throw new Error('Action not allowed');
+  }
+
+  const hasActiveSubscription = isSubscriptionActive(currentUser);
+
   // Retrieve compatibility deep-dive calculations
   const matchScore = 87;
+
+  if (!hasActiveSubscription) {
+    return res.json({
+      matchScore,
+      strengths: [],
+      challenge: null,
+      isPremiumLocked: true,
+      message: 'Upgrade to Premium to unlock deep-dive compatibility insights.'
+    });
+  }
+
   const strengths = [
     'You both process feelings by talking them through — fights won\'t fester.',
     'Shared love of slow weekends: books, long walks, one good meal.'
@@ -537,7 +660,7 @@ router.get('/compatibilities/:targetUserId', protect, asyncHandler(async (req, r
     matchScore,
     strengths,
     challenge,
-    isPremiumLocked: !req.user.isPremium
+    isPremiumLocked: false
   });
 }));
 
@@ -716,14 +839,14 @@ router.get('/likes-received', protect, asyncHandler(async (req, res) => {
     const superLikeComment = isSuperLike && typeof superLikeSenderMap.get(u._id.toString()) === 'string' ? superLikeSenderMap.get(u._id.toString()) : '';
 
     return {
-      _id: u._id,
-      id: u._id,
+      _id: isVisible ? u._id : null,
+      id: isVisible ? u._id : null,
       name: isVisible ? (u.name || 'Admirer') : `Secret Admirer #${idx + 1}`,
       age: isVisible ? age : null,
       dob: isVisible ? u.dob : null,
       gender: isVisible ? u.gender : null,
-      photos: isVisible ? (u.photos && u.photos.length > 0 ? u.photos : []) : (u.photos?.[0] ? [u.photos[0]] : []),
-      photo: u.photos?.[0] || null,
+      photos: isVisible ? (u.photos && u.photos.length > 0 ? u.photos : []) : [],
+      photo: isVisible ? (u.photos?.[0] || null) : null,
       bio: isVisible ? (u.bio || '') : 'Liked your profile! Upgrade to reveal their full profile.',
       location: isVisible ? (u.location || 'Nearby') : 'Nearby',
       distanceKm,
@@ -774,20 +897,35 @@ router.post('/unblock', protect, asyncHandler(async (req, res) => {
   currentUser.blockedUsers = (currentUser.blockedUsers || []).filter(id => id.toString() !== targetUserId);
   await currentUser.save();
 
-  // Restore Match record so conversation reappears in ChatScreen with past message history preserved
+  // Restore Match record ONLY if they had a prior mutual match or message history
   const Match = require('../models/Match');
   let existingMatch = await Match.findOne({
     users: { $all: [req.user._id, targetUserId] }
   });
 
   if (!existingMatch) {
-    await Match.create({
-      users: [req.user._id, targetUserId],
-      score: 88
+    const Message = require('../models/Message');
+    const targetUser = await User.findById(targetUserId);
+    const hasPastMessages = await Message.exists({
+      $or: [
+        { from: req.user._id, to: targetUserId },
+        { from: targetUserId, to: req.user._id }
+      ]
     });
+    const isMutual = targetUser && (currentUser.likes || []).some(id => id.toString() === targetUserId.toString()) &&
+                     (targetUser.likes || []).some(id => id.toString() === req.user._id.toString());
+
+    if (hasPastMessages || isMutual) {
+      const { computeCompatibility } = require('../utils/astrology');
+      const score = targetUser ? computeCompatibility(currentUser, targetUser).score : 75;
+      await Match.create({
+        users: [req.user._id, targetUserId],
+        score
+      });
+    }
   }
 
-  res.json({ success: true, message: 'User unblocked and match restored successfully' });
+  res.json({ success: true, message: 'User unblocked successfully' });
 }));
 
 // POST /api/users/ai-vedic-chart - Compute & Cache Deterministic Vedic Birth Chart
@@ -985,18 +1123,19 @@ router.post('/verify-face', protect, asyncHandler(async (req, res) => {
   session.status = 'IN_PROGRESS';
   await session.save();
 
-  // 2. Fetch authoritative reference photos (prioritizing active client photos if provided)
+  // 2. Fetch authoritative reference photos strictly from user profile
+  const dbUser = await User.findById(req.user._id).select('photos name isVerified');
+  const allowedPhotos = new Set((dbUser?.photos || []).map(p => String(p).trim()));
   let referencePhotos = [];
   if (Array.isArray(req.body.profilePhotos) && req.body.profilePhotos.length > 0) {
     referencePhotos = req.body.profilePhotos.filter(
-      p => p && typeof p === 'string' && !p.includes('googleusercontent.com') && !p.includes('gravatar.com') && p.length > 20
+      p => p && typeof p === 'string' && allowedPhotos.has(p.trim())
     );
   }
 
   if (referencePhotos.length === 0) {
-    const dbUser = await User.findById(req.user._id).select('photos name isVerified');
-    referencePhotos = (dbUser?.photos || []).filter(
-      p => p && typeof p === 'string' && !p.includes('googleusercontent.com') && !p.includes('gravatar.com') && p.length > 20
+    referencePhotos = Array.from(allowedPhotos).filter(
+      p => p && !p.includes('googleusercontent.com') && !p.includes('gravatar.com') && p.length > 20
     );
   }
 
@@ -1187,7 +1326,7 @@ router.post('/referral/apply', protect, asyncHandler(async (req, res) => {
       sender: currentUser._id,
       type: 'system',
       title: '🎁 Referral Bonus Unlocked!',
-      body: `${currentUser.name || 'A friend'} joined using your code ${cleanCode}! You received +3 Super Likes and +10 extra Swipes.`,
+      body: `${currentUser.name || 'A friend'} joined using your code ${cleanCode}! You received +3 Super Auras and +10 extra Swipes.`,
       data: { type: 'referral_reward', refereeId: currentUser._id }
     });
   } catch (notifErr) {
@@ -1200,7 +1339,7 @@ router.post('/referral/apply', protect, asyncHandler(async (req, res) => {
     if (io) {
       io.to(referrer._id.toString()).emit('referral_reward', {
         title: '🎁 Referral Bonus Unlocked!',
-        message: `${currentUser.name || 'A friend'} joined using your code ${cleanCode}! You received +3 Super Likes & +10 Swipes.`,
+        message: `${currentUser.name || 'A friend'} joined using your code ${cleanCode}! You received +3 Super Auras & +10 Swipes.`,
         bonusSuperLikes: referrer.bonusSuperLikes,
         bonusLikes: referrer.bonusLikes,
         referralsCount: referrer.referralsCount
@@ -1212,7 +1351,7 @@ router.post('/referral/apply', protect, asyncHandler(async (req, res) => {
 
   res.json({
     success: true,
-    message: '🎉 Referral code applied! You unlocked 3 bonus Super Likes & 10 extra Swipes.',
+    message: '🎉 Referral code applied! You unlocked 3 bonus Super Auras & 10 extra Swipes.',
     bonusSuperLikes: currentUser.bonusSuperLikes,
     bonusLikes: currentUser.bonusLikes,
     referrerName: referrer.name || 'Your friend'

@@ -41,6 +41,13 @@ async function issueUserSession(user, req) {
   return signToken({ id: user._id, sessionId });
 }
 
+/**
+ * Cryptographically secure 6-digit OTP generator using Node.js CSPRNG
+ */
+function generateSecureOtp() {
+  return crypto.randomInt(100000, 1000000).toString();
+}
+
 // Rate Limiters for sensitive endpoints
 const otpSendLimiter = createRateLimiter({
   windowMs: 15 * 60 * 1000,
@@ -280,10 +287,10 @@ router.post('/send-email-otp', otpSendLimiter, asyncHandler(async (req, res) => 
     }
   }
 
-  // Generate 6-digit Email OTP (fixed 123456 for test accounts)
-  const isTestEmail = cleanEmail === 'test@aura.app' || cleanEmail === 'tester@aura.app';
-  const otp = isTestEmail ? '123456' : Math.floor(100000 + Math.random() * 900000).toString();
-  const otpExpires = isTestEmail ? new Date(Date.now() + 365 * 24 * 60 * 60 * 1000) : new Date(Date.now() + 10 * 60 * 1000); // 10 minutes (1 year for test)
+  // Generate 6-digit Email OTP (fixed 123456 strictly for development test accounts)
+  const isTestEmail = process.env.NODE_ENV !== 'production' && (cleanEmail === 'test@aura.app' || cleanEmail === 'tester@aura.app');
+  const otp = isTestEmail ? '123456' : generateSecureOtp();
+  const otpExpires = isTestEmail ? new Date(Date.now() + 365 * 24 * 60 * 60 * 1000) : new Date(Date.now() + 10 * 60 * 1000); // 10 minutes (1 year for dev test)
 
   if (!user) {
     const salt = await bcrypt.genSalt(10);
@@ -334,7 +341,7 @@ router.post('/verify-email-otp', otpVerifyLimiter, asyncHandler(async (req, res)
     throw new Error('Your account has been suspended by administration.');
   }
 
-  const isTestEmail = cleanEmail === 'test@aura.app' || cleanEmail === 'tester@aura.app';
+  const isTestEmail = process.env.NODE_ENV !== 'production' && (cleanEmail === 'test@aura.app' || cleanEmail === 'tester@aura.app');
   const isOtpValid = (isTestEmail && String(otp).trim() === '123456') || (user.emailOtp && user.emailOtp === String(otp).trim() && user.emailOtpExpires && user.emailOtpExpires > new Date());
   if (!isOtpValid) {
     user.emailOtpFailedAttempts = (user.emailOtpFailedAttempts || 0) + 1;
@@ -371,6 +378,10 @@ router.post('/register', loginLimiter, asyncHandler(async (req, res) => {
   if (!name || !email || !password) {
     res.status(400);
     throw new Error('Please provide name, email and password');
+  }
+  if (typeof password !== 'string' || password.length < 6) {
+    res.status(400);
+    throw new Error('Password must be at least 6 characters long');
   }
   const cleanEmail = email.trim().toLowerCase();
   const exists = await User.findOne({ email: cleanEmail });
@@ -414,7 +425,7 @@ router.post('/login', loginLimiter, asyncHandler(async (req, res) => {
 }));
 
 // ── POST /api/auth/google: Verified Google OAuth ─────────────────────────────
-router.post('/google', asyncHandler(async (req, res) => {
+router.post('/google', loginLimiter, asyncHandler(async (req, res) => {
   const { email, name, photo, idToken, googleId } = req.body;
 
   if (!email || !email.trim() || !email.includes('@')) {
@@ -510,7 +521,7 @@ router.post('/google', asyncHandler(async (req, res) => {
 }));
 
 // ── POST /api/auth/apple: Verified Apple Sign In ─────────────────────────────
-router.post('/apple', asyncHandler(async (req, res) => {
+router.post('/apple', loginLimiter, asyncHandler(async (req, res) => {
   const { email, name, appleId, identityToken } = req.body;
   const { verifyAppleToken } = require('../utils/appleAuth');
 
@@ -575,11 +586,14 @@ router.post('/send-otp', otpSendLimiter, asyncHandler(async (req, res) => {
     phoneVariants.push(`91${cleanPhone}`);
   }
 
-  // Generate 6-digit OTP (fixed 123456 for test phone numbers)
-  const isTestPhone = cleanPhone.includes('9999999999') || cleanPhone.includes('9999999998') || cleanPhone.startsWith('+919999') || cleanPhone.startsWith('9999');
-  const otp = isTestPhone ? '123456' : Math.floor(100000 + Math.random() * 900000).toString();
-  const otpExpires = isTestPhone ? new Date(Date.now() + 365 * 24 * 60 * 60 * 1000) : new Date(Date.now() + 5 * 60 * 1000); // 5 minutes expiration (1 year for test)
-  console.log(`[SMS Service] Generated OTP for ${cleanPhone}: ${otp}`);
+  // Dedicated mock test numbers for CI / integration testing
+  const MOCK_TEST_PHONES = new Set(['+919999999999', '9999999999', '+919999999998', '9999999998', '+919999000001', '9999000001', '+919999000002', '9999000002']);
+  const isTestPhone = process.env.NODE_ENV !== 'production' && phoneVariants.some(p => MOCK_TEST_PHONES.has(p));
+  const otp = isTestPhone ? '123456' : generateSecureOtp();
+  const otpExpires = isTestPhone ? new Date(Date.now() + 365 * 24 * 60 * 60 * 1000) : new Date(Date.now() + 5 * 60 * 1000); // 5 minutes expiration
+  if (process.env.NODE_ENV !== 'production') {
+    console.log(`[SMS Service] [DEV] Generated OTP for ${cleanPhone}: ${otp}`);
+  }
 
   const authUser = await getAuthUserFromRequest(req).catch(() => null);
   let user;
@@ -727,7 +741,8 @@ router.post('/verify-otp', otpVerifyLimiter, asyncHandler(async (req, res) => {
     throw new Error('User account not found');
   }
 
-  const isTestPhone = phoneVariants.some(p => p.includes('9999999999') || p.includes('9999999998') || p.startsWith('+919999') || p.startsWith('9999'));
+  const MOCK_TEST_PHONES = new Set(['+919999999999', '9999999999', '+919999999998', '9999999998', '+919999000001', '9999000001', '+919999000002', '9999000002']);
+  const isTestPhone = process.env.NODE_ENV !== 'production' && phoneVariants.some(p => MOCK_TEST_PHONES.has(p));
   const isOtpValid = (isTestPhone && cleanOtp === '123456') || (user.otp && user.otp === cleanOtp && user.otpExpires && new Date(user.otpExpires).getTime() > Date.now());
   if (!isOtpValid) {
     user.otpFailedAttempts = (user.otpFailedAttempts || 0) + 1;
@@ -809,8 +824,8 @@ router.post('/forgot-password', otpSendLimiter, asyncHandler(async (req, res) =>
     throw new Error('Your account has been suspended by administration.');
   }
 
-  // Generate 6-digit Reset OTP
-  const resetOtp = Math.floor(100000 + Math.random() * 900000).toString();
+  // Generate 6-digit Reset OTP using CSPRNG
+  const resetOtp = generateSecureOtp();
   const resetOtpExpires = new Date(Date.now() + 15 * 60 * 1000); // 15 minutes
 
   user.resetPasswordOtp = resetOtp;
@@ -903,10 +918,19 @@ router.post('/reset-password', otpVerifyLimiter, asyncHandler(async (req, res) =
 // ── POST /api/auth/logout: Explicit session termination ──────────────────────
 router.post('/logout', protect, asyncHandler(async (req, res) => {
   if (req.user) {
-    req.user.currentSessionId = null;
+    const userIdStr = req.user._id.toString();
+    req.user.currentSessionId = 'logged_out_' + crypto.randomBytes(8).toString('hex');
     await req.user.save();
+
+    // Forcibly disconnect active Socket.IO connections strictly belonging to this authenticated user
+    const io = req.app.get('io');
+    if (io) {
+      io.in(userIdStr).disconnectSockets(true);
+    }
   }
   res.json({ success: true, message: 'Logged out successfully' });
 }));
+
+router.generateSecureOtp = generateSecureOtp;
 
 module.exports = router;

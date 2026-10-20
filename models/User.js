@@ -23,6 +23,8 @@ const userSchema = new mongoose.Schema({
   location: { type: String },
   bio: { type: String },
   photos: [{ type: String }],
+  pendingPhotoUploads: { type: Number, default: 0, min: 0 },
+  lastPhotoReservationAt: { type: Date },
   relationshipIntent: { type: String },
   relationshipGoals: { type: String },
   communicationStyle: { type: String },
@@ -61,7 +63,7 @@ const userSchema = new mongoose.Schema({
   blockedUsers: [{ type: mongoose.Schema.Types.ObjectId, ref: 'User' }],
   pushToken: { type: String },
   isPremium: { type: Boolean, default: false },
-  tier: { type: String, default: 'Free' },
+  tier: { type: String, default: 'Free' }, // Free, Premium, Elite, Platinum, Black, Infinite, Forever, Business, Travel
   planSelected: { type: String, default: '' },
   planActivatedAt: { type: Date },
   autoRenew: { type: Boolean, default: true },
@@ -106,7 +108,6 @@ const userSchema = new mongoose.Schema({
   referralsCount: { type: Number, default: 0 },
   bonusSuperLikes: { type: Number, default: 0 },
   bonusLikes: { type: Number, default: 0 },
-  tier: { type: String, default: 'Free' }, // Free, Premium, Elite, Platinum, Black, Infinite, Forever, Business, Travel
   videoIntro: { type: String },
   voiceIntro: { type: String },
   personalityQuiz: {
@@ -164,7 +165,6 @@ const userSchema = new mongoose.Schema({
   createdAt: { type: Date, default: Date.now }
 });
 
-userSchema.index({ referralCode: 1 });
 userSchema.index({ gender: 1, isVerified: 1 });
 userSchema.index({ likes: 1 });
 userSchema.index({ passes: 1 });
@@ -189,6 +189,7 @@ const sanitizeUserObject = (doc, ret) => {
   delete ret.resetPasswordOtp;
   delete ret.resetPasswordOtpExpires;
   delete ret.resetPasswordOtpFailedAttempts;
+  delete ret.currentSessionId;
   return ret;
 };
 

@@ -34,13 +34,45 @@ const logAdminAction = async ({ adminUser = 'admin', action, targetType = 'Other
   }
 };
 
-if (process.env.NODE_ENV === 'production' && (!process.env.ADMIN_PASSWORD || process.env.ADMIN_PASSWORD === 'auraadmin@2026')) {
-  console.error('[CRITICAL SECURITY WARNING] ADMIN_PASSWORD must be changed from default in production!');
-}
+const KNOWN_INSECURE_ADMIN_PASSWORDS = new Set([
+  'auraadmin@2026',
+  'admin',
+  'password',
+  '123456',
+  'admin123'
+]);
 
-const ADMIN_USERNAME = process.env.ADMIN_USERNAME || 'admin';
-const ADMIN_PASSWORD = process.env.ADMIN_PASSWORD || 'auraadmin@2026';
-const ADMIN_SECRET = process.env.ADMIN_SECRET || 'aura_admin_secure_jwt_secret_token_key_2026';
+const KNOWN_INSECURE_ADMIN_SECRETS = new Set([
+  'aura_admin_secure_jwt_secret_token_key_2026',
+  'secret',
+  'adminsecret'
+]);
+
+function getAdminConfig() {
+  const isProduction = process.env.NODE_ENV === 'production';
+  const username = process.env.ADMIN_USERNAME || (isProduction ? null : 'admin');
+  const password = process.env.ADMIN_PASSWORD || (isProduction ? null : 'auraadmin@2026');
+  const secret = process.env.ADMIN_SECRET || (isProduction ? null : 'aura_admin_secure_jwt_secret_token_key_2026');
+
+  if (isProduction) {
+    if (!username || !password || !secret) {
+      return { isConfigured: false, error: 'Administrator credentials are not configured in production environment.' };
+    }
+    if (KNOWN_INSECURE_ADMIN_PASSWORDS.has(password) || password.length < 12) {
+      return { isConfigured: false, error: 'Insecure or default ADMIN_PASSWORD is not permitted in production.' };
+    }
+    if (KNOWN_INSECURE_ADMIN_SECRETS.has(secret) || secret.length < 32) {
+      return { isConfigured: false, error: 'Insecure or default ADMIN_SECRET is not permitted in production.' };
+    }
+  }
+
+  return {
+    isConfigured: !!(username && password && secret),
+    username,
+    password,
+    secret
+  };
+}
 
 const adminLoginLimiter = createRateLimiter({
   windowMs: 15 * 60 * 1000,
@@ -50,6 +82,12 @@ const adminLoginLimiter = createRateLimiter({
 
 // ── POST /api/admin/login: Admin Dashboard Login ─────────────────────────────
 router.post('/login', adminLoginLimiter, asyncHandler(async (req, res) => {
+  const config = getAdminConfig();
+  if (!config.isConfigured) {
+    res.status(503);
+    throw new Error(config.error || 'Administrator authentication service is unavailable or unconfigured.');
+  }
+
   const { username, password } = req.body;
 
   if (!username || !password) {
@@ -57,14 +95,25 @@ router.post('/login', adminLoginLimiter, asyncHandler(async (req, res) => {
     throw new Error('Please enter username and password');
   }
 
-  if (username.trim() !== ADMIN_USERNAME || password !== ADMIN_PASSWORD) {
+  const crypto = require('crypto');
+  const safeCompare = (a, b) => {
+    try {
+      const hashA = crypto.createHash('sha256').update(String(a || '')).digest();
+      const hashB = crypto.createHash('sha256').update(String(b || '')).digest();
+      return crypto.timingSafeEqual(hashA, hashB);
+    } catch (_) {
+      return false;
+    }
+  };
+
+  if (!safeCompare(username.trim(), config.username) || !safeCompare(password, config.password)) {
     res.status(401);
     throw new Error('Invalid admin credentials');
   }
 
   const token = jwt.sign(
     { role: 'admin', user: username.trim() },
-    ADMIN_SECRET,
+    config.secret,
     { expiresIn: '7d' }
   );
 
@@ -72,12 +121,17 @@ router.post('/login', adminLoginLimiter, asyncHandler(async (req, res) => {
     success: true,
     message: 'Admin authentication successful',
     token,
-    username: ADMIN_USERNAME
+    username: config.username
   });
 }));
 
 // ── Admin Route Protection Middleware ────────────────────────────────────────
 const adminProtect = (req, res, next) => {
+  const config = getAdminConfig();
+  if (!config.isConfigured || !config.secret) {
+    return res.status(503).json({ success: false, error: 'Administrator service is unconfigured or unavailable.' });
+  }
+
   const authHeader = req.headers.authorization || req.headers['x-admin-token'];
   let token = null;
 
@@ -85,7 +139,7 @@ const adminProtect = (req, res, next) => {
     token = authHeader.split(' ')[1];
   } else if (authHeader) {
     token = authHeader;
-  } else if (req.query && req.query.token) {
+  } else if (process.env.NODE_ENV !== 'production' && req.query && req.query.token) {
     token = req.query.token;
   }
 
@@ -94,7 +148,7 @@ const adminProtect = (req, res, next) => {
   }
 
   try {
-    const decoded = jwt.verify(token, ADMIN_SECRET);
+    const decoded = jwt.verify(token, config.secret);
     if (!decoded || decoded.role !== 'admin') {
       return res.status(403).json({ success: false, error: 'Forbidden: Insufficient privileges' });
     }
