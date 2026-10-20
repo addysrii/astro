@@ -7,7 +7,6 @@ const User = require('../models/User');
 const { signToken, verifyToken } = require('../config/jwt');
 const { protect } = require('../middleware/auth');
 const { createRateLimiter } = require('../middleware/rateLimiter');
-const twilio = require('twilio');
 const nodemailer = require('nodemailer');
 
 /**
@@ -67,28 +66,7 @@ const loginLimiter = createRateLimiter({
   message: 'Too many login attempts. Please wait 15 minutes.'
 });
 
-// Twilio SMS
-const twilioSid = process.env.TWILIO_ACCOUNT_SID;
-const twilioAuthToken = process.env.TWILIO_AUTH_TOKEN;
-const twilioPhoneNumber = process.env.TWILIO_PHONE_NUMBER;
-
-let twilioClient;
-if (twilioSid && twilioAuthToken && twilioPhoneNumber && !twilioPhoneNumber.startsWith('your_')) {
-  twilioClient = twilio(twilioSid, twilioAuthToken);
-  console.log('[SMS Service] Twilio initialized successfully.');
-} else {
-  console.log('[SMS Service] Missing or placeholder Twilio environment variables.');
-}
-
-const msg91AuthKey = process.env.MSG91_AUTH_KEY;
-const msg91TemplateId = process.env.MSG91_TEMPLATE_ID;
-const msg91SenderId = process.env.MSG91_SENDER_ID || 'ASTROY';
-
-if (msg91AuthKey && msg91TemplateId) {
-  console.log('[SMS Service] MSG91 initialized successfully.');
-}
-
-// HSPSMS Configuration
+// HSPSMS Configuration (Exclusive SMS Gateway)
 const hspsmsUsername = process.env.HSPSMS_USERNAME;
 const hspsmsApiKey = process.env.HSPSMS_API_KEY;
 const hspsmsSenderName = process.env.HSPSMS_SENDER_NAME || 'XELERP';
@@ -97,12 +75,10 @@ const hspsmsTemplateId = process.env.HSPSMS_TEMPLATE_ID || process.env.DLT_TE_ID
 const hspsmsPeid = process.env.HSPSMS_PEID || process.env.DLT_PE_ID || '';
 
 if (hspsmsUsername && hspsmsApiKey) {
-  console.log('[SMS Service] HSPSMS initialized successfully.');
+  console.log(`[SMS Service] HSPSMS initialized successfully (Sender: ${hspsmsSenderName}).`);
+} else {
+  console.log('[SMS Service] HSPSMS credentials not configured. Using dev/mock fallback.');
 }
-
-// Select active provider
-const smsProvider = process.env.SMS_PROVIDER || (hspsmsUsername && hspsmsApiKey ? 'hspsms' : msg91AuthKey && msg91TemplateId ? 'msg91' : 'twilio');
-console.log(`[SMS Service] Active provider: ${smsProvider.toUpperCase()}`);
 
 // Setup Nodemailer Transporter
 let mailTransporter = null;
@@ -636,7 +612,7 @@ router.post('/send-otp', otpSendLimiter, asyncHandler(async (req, res) => {
   (async () => {
     const otpMessage = `OTP ${otp} for login password change`;
 
-    if (smsProvider === 'hspsms' && hspsmsUsername && hspsmsApiKey) {
+    if (hspsmsUsername && hspsmsApiKey) {
       try {
         // Strip country code (+91 / 91) to pass clean 10-digit Indian mobile number to HSPSMS
         const rawDigits = cleanPhone.replace(/\D/g, '');
@@ -662,35 +638,6 @@ router.post('/send-otp', otpSendLimiter, asyncHandler(async (req, res) => {
         }
       } catch (smsError) {
         console.error('[SMS Service] HSPSMS sending failed:', smsError.message);
-      }
-    } else if (smsProvider === 'msg91' && msg91AuthKey && msg91TemplateId) {
-      try {
-        const mobileNumber = cleanPhone.replace('+', '');
-        const payload = {
-          template_id: msg91TemplateId,
-          sender: msg91SenderId,
-          recipients: [{ mobiles: mobileNumber, otp: otp }]
-        };
-
-        await fetch('https://control.msg91.com/api/v5/flow/', {
-          method: 'POST',
-          headers: { 'authkey': msg91AuthKey, 'Content-Type': 'application/json' },
-          body: JSON.stringify(payload)
-        });
-        console.log(`[SMS Service] MSG91 SMS dispatched to ${mobileNumber}`);
-      } catch (smsError) {
-        console.error('[SMS Service] MSG91 sending failed:', smsError.message);
-      }
-    } else if (smsProvider === 'twilio' && twilioClient) {
-      try {
-        await twilioClient.messages.create({
-          body: otpMessage,
-          from: twilioPhoneNumber,
-          to: cleanPhone
-        });
-        console.log(`[SMS Service] Twilio SMS dispatched to ${cleanPhone}`);
-      } catch (smsError) {
-        console.error('[SMS Service] Twilio sending failed:', smsError.message);
       }
     } else {
       console.log(`[SMS Service] [DEV / MOCK] Message to ${cleanPhone}: "${otpMessage}"`);
