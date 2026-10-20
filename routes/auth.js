@@ -582,7 +582,7 @@ router.post('/send-otp', otpSendLimiter, asyncHandler(async (req, res) => {
       throw new Error('Mobile number already in use');
     }
     user = authUser;
-    user.phone = cleanPhone;
+    // Phone is officially bound in /verify-otp once verified; do not prematurely bind user.phone here
   } else {
     user = existingOtherUser;
     if (!user) {
@@ -619,7 +619,7 @@ router.post('/send-otp', otpSendLimiter, asyncHandler(async (req, res) => {
         const mobileNumber = (rawDigits.length === 12 && rawDigits.startsWith('91')) ? rawDigits.slice(2) : rawDigits;
         const message = encodeURIComponent(otpMessage);
 
-        let hspsmsUrl = `http://sms.hspsms.com/sendSMS?username=${encodeURIComponent(hspsmsUsername)}&message=${message}&sendername=${encodeURIComponent(hspsmsSenderName)}&smstype=${hspsmsSmsType}&numbers=${mobileNumber}&apikey=${hspsmsApiKey}&service=1`;
+        let hspsmsUrl = `https://sms.hspsms.com/sendSMS?username=${encodeURIComponent(hspsmsUsername)}&message=${message}&sendername=${encodeURIComponent(hspsmsSenderName)}&smstype=${hspsmsSmsType}&numbers=${mobileNumber}&apikey=${hspsmsApiKey}&service=1`;
         if (hspsmsTemplateId) {
           hspsmsUrl += `&templateid=${encodeURIComponent(hspsmsTemplateId)}`;
         }
@@ -627,9 +627,15 @@ router.post('/send-otp', otpSendLimiter, asyncHandler(async (req, res) => {
           hspsmsUrl += `&peid=${encodeURIComponent(hspsmsPeid)}`;
         }
 
-        const response = await fetch(hspsmsUrl);
+        const response = await fetch(hspsmsUrl, {
+          signal: AbortSignal.timeout(15000),
+          headers: {
+            'User-Agent': 'Aura-Backend/1.0',
+            'Accept': '*/*'
+          }
+        });
         const responseText = await response.text();
-        console.log(`[SMS Service] HSPSMS response for ${mobileNumber}:`, responseText);
+        console.log(`[SMS Service] HSPSMS HTTP ${response.status} response for ${mobileNumber}:`, responseText);
 
         if (responseText && (responseText.toLowerCase().includes('error') || responseText.toLowerCase().includes('invalid'))) {
           console.error(`[SMS Service] HSPSMS dispatch error: ${responseText}`);
@@ -640,7 +646,7 @@ router.post('/send-otp', otpSendLimiter, asyncHandler(async (req, res) => {
         console.error('[SMS Service] HSPSMS sending failed:', smsError.message);
       }
     } else {
-      console.log(`[SMS Service] [DEV / MOCK] Message to ${cleanPhone}: "${otpMessage}"`);
+      console.log(`[SMS Service] [DEV / MOCK] (Credentials missing) Message to ${cleanPhone}: "${otpMessage}"`);
     }
   })();
 
