@@ -91,6 +91,13 @@ const userSchema = new mongoose.Schema({
   pausedAt: { type: Date, default: null },
   isIncognito: { type: Boolean, default: false },
   boostUntil: { type: Date, default: null },
+  solarRadiance: {
+    points: { type: Number, default: 0, index: true },
+    level: { type: String, enum: ['STARDUST', 'SOLAR_FLARE', 'SUPERNOVA'], default: 'STARDUST' },
+    boostExpiresAt: { type: Date, default: null, index: true },
+    totalGiftsReceived: { type: Number, default: 0 },
+    totalGiftsSent: { type: Number, default: 0 }
+  },
   isVerified: { type: Boolean, default: false },
   isBanned: { type: Boolean, default: false },
   currentSessionId: { type: String, default: null },

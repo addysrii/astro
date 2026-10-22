@@ -234,6 +234,7 @@ app.use('/api', require('./routes/payments'));
 app.use('/api/upload', require('./routes/upload'));
 app.use('/api/stories', require('./routes/stories'));
 app.use('/api/admin', require('./routes/admin'));
+app.use('/api/gifts', require('./routes/gifts'));
 
 // Serve Admin Dashboard Web App
 app.use('/admin', express.static(path.join(__dirname, 'public/admin')));

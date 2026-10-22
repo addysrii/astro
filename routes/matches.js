@@ -533,7 +533,7 @@ router.get('/recommendations', protect, asyncHandler(async (req, res) => {
   const deckBatchLimit = (!isNaN(requestedLimit) && requestedLimit > 0) ? Math.min(requestedLimit, 100) : 40;
 
   let candidates = await User.find(query)
-    .select('name dob birthTime birthCity gender photos photo bio zodiacSign moonSign mulank bhagyank location height sexualOrientation interestedIn relationshipIntent relationshipGoals lookingFor profession education smoke drink workout diet languages interests prompts isVerified score vedicChart latitude longitude isIncognito likes tier planSelected boostUntil isPremium')
+    .select('name dob birthTime birthCity gender photos photo bio zodiacSign moonSign mulank bhagyank location height sexualOrientation interestedIn relationshipIntent relationshipGoals lookingFor profession education smoke drink workout diet languages interests prompts isVerified score vedicChart latitude longitude isIncognito likes tier planSelected boostUntil solarRadiance isPremium')
     .limit(deckBatchLimit * 2)
     .lean();
 
@@ -757,6 +757,13 @@ router.get('/recommendations', protect, asyncHandler(async (req, res) => {
         rank += 10;
       } else if (candTier.includes('elite')) {
         rank += 3;
+      }
+
+      // Solar Radiance Boost from Gifts Received:
+      const candRadiancePts = item.user?.solarRadiance?.points || 0;
+      const isRadianceActive = item.user?.solarRadiance?.boostExpiresAt && new Date(item.user.solarRadiance.boostExpiresAt) > new Date();
+      if (candRadiancePts > 0 && isRadianceActive) {
+        rank += Math.min(15, Math.floor(Math.log10(1 + candRadiancePts) * 5) + 3);
       }
 
       return rank;
