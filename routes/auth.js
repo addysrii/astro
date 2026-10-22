@@ -15,6 +15,32 @@ const nodemailer = require('nodemailer');
  * and signs a JWT containing the user ID and the active session ID.
  */
 async function issueUserSession(user, req) {
+  // If the incoming request is already authenticated with the current valid sessionId
+  // (e.g. phone linking after Google / Email sign-in on the same device),
+  // reuse the existing session to prevent self-invalidation race conditions.
+  let reuseSessionId = null;
+  const authHeader = req?.headers?.authorization;
+  if (authHeader && authHeader.startsWith('Bearer ')) {
+    try {
+      const decoded = verifyToken(authHeader.split(' ')[1]);
+      if (
+        decoded &&
+        decoded.id &&
+        decoded.id.toString() === user._id.toString() &&
+        decoded.sessionId &&
+        decoded.sessionId === user.currentSessionId
+      ) {
+        reuseSessionId = decoded.sessionId;
+      }
+    } catch (_) {}
+  }
+
+  if (reuseSessionId) {
+    user.lastLoginAt = new Date();
+    await user.save();
+    return signToken({ id: user._id, sessionId: reuseSessionId });
+  }
+
   const sessionId = crypto.randomBytes(16).toString('hex');
   user.currentSessionId = sessionId;
   user.lastLoginAt = new Date();
@@ -26,10 +52,12 @@ async function issueUserSession(user, req) {
       const uIdStr = user._id.toString();
       io.to(uIdStr).emit('session_invalidated', {
         reason: 'NEW_DEVICE_LOGIN',
+        newSessionId: sessionId,
         message: 'You have been logged out because your account was logged in from another device.'
       });
       io.to(uIdStr).emit('force_logout', {
         reason: 'NEW_DEVICE_LOGIN',
+        newSessionId: sessionId,
         message: 'You have been logged out because your account was logged in from another device.'
       });
     }
