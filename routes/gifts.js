@@ -288,12 +288,14 @@ router.post('/verify-payment', protect, asyncHandler(async (req, res) => {
         });
       }
 
-      await createNotification(
-        recipient._id,
-        'gift',
-        `🎁 ${req.user.name || 'Someone'} sent you a ${gift.title}! Your Discover Deck visibility is boosted!`,
-        { orderId: giftOrder._id, senderId: req.user._id }
-      );
+      await createNotification({
+        recipient: recipient._id,
+        sender: req.user._id,
+        type: 'gift',
+        title: 'New Gift Received ✨',
+        body: `🎁 ${req.user.name || 'Someone'} sent you a ${gift.title}! Your Discover Deck visibility is boosted!`,
+        data: { orderId: giftOrder._id, senderId: req.user._id }
+      });
     } catch (notifErr) {
       console.warn('[Gift Notification Error]', notifErr?.message);
     }
