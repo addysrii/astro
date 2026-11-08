@@ -28,6 +28,7 @@ require('dotenv').config({ path: path.join(__dirname, '../.env') });
 
 const authRouter = require('../routes/auth');
 const User = require('../models/User');
+const PendingRegistration = require('../models/PendingRegistration');
 const {
   startSubscriptionExpiryCron,
   stopSubscriptionExpiryCron
@@ -120,7 +121,7 @@ async function runSuite() {
     );
   });
 
-  await runTest('OTP-04', 'Email verification flow generates secure 6-digit OTP and 10-minute expiry', async () => {
+  await runTest('OTP-04', 'Email verification flow generates secure 6-digit OTP and stages in PendingRegistration without premature User creation', async () => {
     const testEmail = `sec_otp_email_${Date.now()}@aura-verify.test`;
     const srv = await startTestAuthServer();
     try {
@@ -133,39 +134,63 @@ async function runSuite() {
       assert.strictEqual(resp.status, 200, `Expected 200 but got ${resp.status}: ${JSON.stringify(data)}`);
       assert.strictEqual(data.success, true);
 
-      const user = await User.findOne({ email: testEmail }).select('+emailOtp +emailOtpExpires');
-      assert(user, 'User record must exist in DB');
-      assert.strictEqual(typeof user.emailOtp, 'string');
-      assert.match(user.emailOtp, /^\d{6}$/, `Persisted emailOtp must be 6 digits: ${user.emailOtp}`);
-      assert(user.emailOtpExpires > new Date(), 'emailOtpExpires must be in the future');
+      // Verify NO premature user document in User collection
+      const prematureUser = await User.findOne({ email: testEmail });
+      assert.strictEqual(prematureUser, null, 'User document must NOT be created before completing verification');
+
+      // Verify staged in PendingRegistration
+      const pending = await PendingRegistration.findOne({ email: testEmail });
+      assert(pending, 'PendingRegistration record must exist in DB');
+      assert.strictEqual(typeof pending.emailOtp, 'string');
+      assert.match(pending.emailOtp, /^\d{6}$/, `Persisted emailOtp must be 6 digits: ${pending.emailOtp}`);
+      assert(pending.emailOtpExpires > new Date(), 'emailOtpExpires must be in the future');
       // Clean up
-      await User.deleteOne({ _id: user._id });
+      await PendingRegistration.deleteOne({ _id: pending._id });
     } finally {
       await srv.close();
     }
   });
 
-  await runTest('OTP-05', 'Phone verification flow generates secure 6-digit OTP and 5-minute expiry', async () => {
+  await runTest('OTP-05', 'Phone verification flow enforces prior email verification gate and generates secure 6-digit OTP', async () => {
     const randomSuffix = Math.floor(10000000 + Math.random() * 90000000);
     const testPhone = `+9177${randomSuffix}`;
     const srv = await startTestAuthServer();
     try {
-      const resp = await fetch(`${srv.baseUrl}/send-otp`, {
+      // 1. Direct phone OTP attempt without prior email verification must be rejected
+      const unauthResp = await fetch(`${srv.baseUrl}/send-otp`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ phone: testPhone })
+      });
+      assert.strictEqual(unauthResp.status, 400, 'Direct phone OTP without prior email verification must return HTTP 400');
+
+      // 2. Verified pending registration allows sending phone OTP
+      const testEmail = `sec_phone_gate_${Date.now()}@aura-verify.test`;
+      const pending = await PendingRegistration.create({
+        email: testEmail,
+        hashedPassword: 'hashed_password_sample',
+        name: 'GateTester',
+        emailOtp: '123456',
+        emailOtpExpires: new Date(Date.now() + 600000),
+        emailVerified: true,
+      });
+
+      const resp = await fetch(`${srv.baseUrl}/send-otp`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ phone: testPhone, email: testEmail })
       });
       const data = await resp.json();
       assert.strictEqual(resp.status, 200, `Expected 200 but got ${resp.status}: ${JSON.stringify(data)}`);
       assert.strictEqual(data.success, true);
 
-      const user = await User.findOne({ phone: testPhone }).select('+otp +otpExpires');
-      assert(user, 'User record must exist in DB');
-      assert.strictEqual(typeof user.otp, 'string');
-      assert.match(user.otp, /^\d{6}$/, `Persisted phone otp must be 6 digits: ${user.otp}`);
-      assert(user.otpExpires > new Date(), 'otpExpires must be in the future');
+      const refreshedPending = await PendingRegistration.findById(pending._id);
+      assert.strictEqual(typeof refreshedPending.phoneOtp, 'string');
+      assert.match(refreshedPending.phoneOtp, /^\d{6}$/, `Persisted phone otp must be 6 digits: ${refreshedPending.phoneOtp}`);
+      assert(refreshedPending.phoneOtpExpires > new Date(), 'phoneOtpExpires must be in the future');
+
       // Clean up
-      await User.deleteOne({ _id: user._id });
+      await PendingRegistration.deleteOne({ _id: pending._id });
     } finally {
       await srv.close();
     }

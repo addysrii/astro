@@ -6,6 +6,39 @@ const MONGODB_URI = process.env.MONGODB_URI || 'mongodb://localhost:27017/astro'
 
 const SEED_USERS = [
   {
+    name: 'Veronica',
+    email: 'veronica@auradating.co.in',
+    phone: '+919811223344',
+    dob: new Date('2004-06-15T14:30:00.000Z'),
+    gender: 'Woman',
+    interestedIn: 'Men',
+    location: 'Gurugram, Haryana',
+    birthCity: 'Gurugram, India',
+    birthTime: '08:00 PM',
+    bio: 'Late night conversations, vinyl records, and finding someone who truly matches my energy. Where astrology meets attraction. 🍸✨',
+    photos: [
+      'https://res.cloudinary.com/dnnl72vrp/image/upload/v1793408436/aura-app/profile-photos/o2yzj6alo1xyv5wlioeo.jpg',
+      'https://res.cloudinary.com/dnnl72vrp/image/upload/v1793408438/aura-app/profile-photos/s3cgozovd0f58dxmc60j.jpg'
+    ],
+    relationshipIntent: 'Long-term relationship',
+    interests: ['Music', 'Astrology', 'Cocktails', 'Art', 'Travel'],
+    zodiacSign: 'Gemini',
+    moonSign: 'Taurus',
+    mulank: 6,
+    bhagyank: 9,
+    height: "5'6\"",
+    education: 'Lady Shri Ram College',
+    profession: 'Brand Strategist & Stylist',
+    religion: 'Spiritual',
+    smoke: 'Socially',
+    drink: 'Cocktails & Wine',
+    prompts: [
+      { question: 'The hallmark of a good relationship is...', answer: 'Finding someone who truly matches your energy, sharing comfortable silences, and connecting with intention.' },
+      { question: 'My sign explains...', answer: 'Why I curate vinyl playlists for every mood and love deep conversations about our celestial charts over drinks.' },
+      { question: 'Together, we could...', answer: 'Hunt down hidden speakeasy bars in Gurugram, curate a vinyl collection, and see where the chemistry takes us.' }
+    ]
+  },
+  {
     name: 'Ananya',
     email: 'ananya@aura.app',
     phone: '+919810245671',

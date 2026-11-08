@@ -87,7 +87,7 @@ router.put('/me', protect, asyncHandler(async (req, res) => {
     'prompts', 'relationshipIntent', 'relationshipGoals', 'communicationStyle',
     'education', 'profession', 'religion', 'smoke', 'drink', 'birthTime',
     'birthCity', 'showGenderOnProfile', 'sexualOrientation', 'showOrientationOnProfile',
-    'height', 'languages', 'workout', 'kids', 'astroFactor', 'notifMatches',
+    'height', 'languages', 'workout', 'kids', 'maritalStatus', 'showMaritalStatusOnProfile', 'astroFactor', 'notifMatches',
     'notifMessages', 'notifNudges', 'notifMarketing', 'readReceiptsEnabled',
     'photos', 'latitude', 'longitude', 'pushToken', 'onboardingCompleted',
     'isPaused'
@@ -862,6 +862,8 @@ router.get('/likes-received', protect, asyncHandler(async (req, res) => {
       drink: isVisible ? (u.drink || '') : '',
       smoke: isVisible ? (u.smoke || '') : '',
       workout: isVisible ? (u.workout || '') : '',
+      maritalStatus: isVisible ? (u.maritalStatus || '') : '',
+      showMaritalStatusOnProfile: u.showMaritalStatusOnProfile !== false,
       kids: isVisible ? (u.kids || '') : '',
       isVerified: Boolean(u.isVerified || (u.safetyVerification && u.safetyVerification.selfieVerified)),
       score: totalScore,
@@ -1224,7 +1226,7 @@ router.get('/:id', protect, asyncHandler(async (req, res) => {
   const [targetUser, currentUser] = await Promise.all([
     User.findById(targetId).select(
       'name dob gender interestedIn location bio photos photo prompts zodiacSign moonSign ' +
-      'education profession religion smoke drink workout kids showGenderOnProfile sexualOrientation ' +
+      'education profession religion smoke drink workout kids maritalStatus showMaritalStatusOnProfile showGenderOnProfile sexualOrientation ' +
       'showOrientationOnProfile height languages isVerified tier score mulank bhagyank blockedUsers'
     ).lean(),
     User.findById(currentUserId).select('blockedUsers').lean()
@@ -1267,12 +1269,12 @@ router.get('/:id', protect, asyncHandler(async (req, res) => {
  * Grants rewards (+3 Super Likes, +10 Swipes) to both referrer and referee.
  */
 router.post('/referral/apply', protect, asyncHandler(async (req, res) => {
-  const { code } = req.body;
-  if (!code || typeof code !== 'string') {
+  const rawCode = req.body?.code || req.body?.referralCode;
+  if (!rawCode || typeof rawCode !== 'string') {
     return res.status(400).json({ success: false, message: 'Referral code is required.' });
   }
 
-  const cleanCode = code.trim().toUpperCase();
+  const cleanCode = rawCode.trim().toUpperCase();
   const currentUser = await User.findById(req.user._id);
   if (!currentUser) {
     return res.status(404).json({ success: false, message: 'User not found.' });

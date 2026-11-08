@@ -267,6 +267,12 @@ server.listen(PORT, () => {
   if (process.env.NODE_ENV !== 'test') {
     const { startSubscriptionExpiryCron } = require('./services/subscriptionExpiryWorker');
     startSubscriptionExpiryCron({ intervalMs: 10 * 60 * 1000 });
+
+    // Pre-warm Google OAuth certs in background so first login verifies instantly in <1ms
+    try {
+      const { getGooglePublicKeys } = require('./utils/googleAuth');
+      getGooglePublicKeys().catch(e => console.log('[Google Auth] JWKS prewarm notice:', e?.message || e));
+    } catch (_) {}
   }
 });
 

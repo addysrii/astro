@@ -533,7 +533,7 @@ router.get('/recommendations', protect, asyncHandler(async (req, res) => {
   const deckBatchLimit = (!isNaN(requestedLimit) && requestedLimit > 0) ? Math.min(requestedLimit, 100) : 40;
 
   let candidates = await User.find(query)
-    .select('name dob birthTime birthCity gender photos photo bio zodiacSign moonSign mulank bhagyank location height sexualOrientation interestedIn relationshipIntent relationshipGoals lookingFor profession education smoke drink workout diet languages interests prompts isVerified score vedicChart latitude longitude isIncognito likes tier planSelected boostUntil solarRadiance isPremium')
+    .select('name dob birthTime birthCity gender photos photo bio zodiacSign moonSign mulank bhagyank location height sexualOrientation interestedIn relationshipIntent relationshipGoals lookingFor profession education smoke drink workout diet languages interests prompts isVerified score vedicChart latitude longitude isIncognito likes tier planSelected boostUntil solarRadiance isPremium maritalStatus showMaritalStatusOnProfile kids')
     .limit(deckBatchLimit * 2)
     .lean();
 
