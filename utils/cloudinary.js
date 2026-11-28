@@ -78,25 +78,10 @@ const uploadToCloudinary = (buffer, options = {}) => {
     });
   }
 
-  // Fallback to Cloudinary if ImageKit is not configured
-  return new Promise((resolve, reject) => {
-    const uploadStream = cloudinary.uploader.upload_stream(
-      {
-        folder: options.folder || 'aura-app',
-        resource_type: options.resource_type || 'auto',
-        transformation: options.transformation || [],
-        ...options,
-      },
-      (error, result) => {
-        if (error) return reject(error);
-        resolve(result);
-      }
-    );
-    const readable = new Readable();
-    readable.push(buffer);
-    readable.push(null);
-    readable.pipe(uploadStream);
-  });
+  // Strict safeguard: ImageKit is the sole upload provider. Do not fall back to Cloudinary.
+  return Promise.reject(
+    new Error('[Storage Error] ImageKit credentials are missing or unconfigured in environment variables. Upload rejected to prevent Cloudinary overage.')
+  );
 };
 
 /**
