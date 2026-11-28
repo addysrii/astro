@@ -145,7 +145,7 @@ router.post('/', protect, messageRateLimiter, asyncHandler(async (req, res) => {
     const isEncrypted = typeof text === 'string' && (text.startsWith('e2ee:v1:') || text.includes('e2ee:v1:'));
     const isAudioMsg = Boolean(req.body.isAudio || (typeof text === 'string' && (text.startsWith('[audio') || text.startsWith('voice:') || text.includes('/voice-notes/'))));
     const isStoryReply = typeof text === 'string' && text.startsWith('Replied to story:');
-    const isImageMsg = !isAudioMsg && typeof text === 'string' && (text.startsWith('http://') || text.startsWith('https://') || text.includes('cloudinary.com'));
+    const isImageMsg = !isAudioMsg && typeof text === 'string' && (text.startsWith('http://') || text.startsWith('https://') || text.includes('cloudinary.com') || text.includes('imagekit.io'));
     let notificationBody = 'Sent you a message';
     if (isAudioMsg) {
       notificationBody = '🎤 Sent a voice note';
@@ -478,7 +478,8 @@ router.put('/:id', protect, asyncHandler(async (req, res) => {
   const isImageMsg =
     message.text.startsWith('http://') ||
     message.text.startsWith('https://') ||
-    message.text.includes('cloudinary.com');
+    message.text.includes('cloudinary.com') ||
+    message.text.includes('imagekit.io');
   if (isImageMsg) {
     res.status(400);
     throw new Error('Image messages cannot be edited');

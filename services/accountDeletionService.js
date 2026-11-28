@@ -23,19 +23,33 @@ const { deleteFromCloudinary } = require('../utils/cloudinary');
  * Handles images, raw assets, and video/audio formats.
  */
 function extractCloudinaryPublicId(url) {
-  if (!url || typeof url !== 'string' || !url.includes('cloudinary.com')) return null;
-  try {
-    const parts = url.split('/upload/');
-    if (parts.length < 2) return null;
-    const afterUpload = parts[1];
-    // Strip version tag (e.g., v1234567890/)
-    const withoutVersion = afterUpload.replace(/^v\d+\//, '');
-    // Strip file extension (.jpg, .webp, .mp3, .mp4, etc.)
-    const publicId = withoutVersion.replace(/\.[^/.]+$/, '');
-    return publicId.trim() || null;
-  } catch (_) {
-    return null;
+  if (!url || typeof url !== 'string') return null;
+  if (url.includes('cloudinary.com')) {
+    try {
+      const parts = url.split('/upload/');
+      if (parts.length < 2) return null;
+      const afterUpload = parts[1];
+      const withoutVersion = afterUpload.replace(/^v\d+\//, '');
+      const publicId = withoutVersion.replace(/\.[^/.]+$/, '');
+      return publicId.trim() || null;
+    } catch (_) {
+      return null;
+    }
   }
+  if (url.includes('imagekit.io')) {
+    try {
+      const urlObj = new URL(url);
+      const segments = urlObj.pathname.split('/').filter(Boolean);
+      // Remove endpoint ID (first segment)
+      if (segments.length > 1) {
+        return segments.slice(1).join('/');
+      }
+      return segments.join('/');
+    } catch (_) {
+      return null;
+    }
+  }
+  return null;
 }
 
 /**
