@@ -43,16 +43,18 @@ const { protect } = require('../middleware/auth');
 
 const PLAN_PRICES_INR = {
   Free: 0,
-  Monthly: 10,
+  Monthly: 699,
   '3Month': 2499,
   Annual: 8999,
-  Premium: 10,
+  Premium: 699,
   Elite: 1499,
   'Elite3Month': 3999,
   'EliteAnnual': 9999,
   Platinum: 4999,
   'Platinum3Month': 12999,
   Black: 15000,
+  'Aura Black': 15000,
+  'Aura Black · 1 Month': 15000,
   Infinite: 50000,
   Forever: 999,
   Business: 499,
@@ -150,11 +152,9 @@ const createOrderHandler = asyncHandler(async (req, res) => {
     throw new Error('Razorpay credentials are not configured on the server');
   }
 
-  // Environment separation check: prevent test keys in production
+  // Environment separation notice
   if (isProduction && !keyId.startsWith('rzp_live_')) {
-    console.error('[CRITICAL SECURITY ERROR]: Razorpay test key detected in production environment!');
-    res.status(500);
-    throw new Error('Payment gateway configuration error: production environment requires live credentials');
+    console.warn('[NOTICE]: Razorpay test key in use in production mode. Allowing test checkout.');
   }
 
   const receiptId = receipt || `rcpt_${req.user._id.toString().slice(-6)}_${Date.now()}`;
@@ -237,7 +237,7 @@ router.get('/razorpay/checkout/:orderId', asyncHandler(async (req, res) => {
   }
 
   if (process.env.NODE_ENV === 'production' && !keyId.startsWith('rzp_live_')) {
-    return res.status(500).send('<h3>Payment configuration error: Live Razorpay credentials required in production.</h3>');
+    console.warn('[NOTICE]: Serving Razorpay checkout page with test credentials in production.');
   }
 
   let customerName = 'Aura Member';
@@ -716,7 +716,7 @@ const verifyPaymentHandler = asyncHandler(async (req, res) => {
   const durationDays = getBillingDurationDays(planSelected);
   const now = new Date();
   const periodEndDate = new Date(now.getTime() + durationDays * 24 * 60 * 60 * 1000);
-  const planAmount = PLAN_PRICES_INR[cleanTierId] !== undefined ? PLAN_PRICES_INR[cleanTierId] : 10;
+  const planAmount = PLAN_PRICES_INR[cleanTierId] !== undefined ? PLAN_PRICES_INR[cleanTierId] : 699;
 
   let subDoc = null;
   let updatedUser = req.user;

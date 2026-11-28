@@ -658,32 +658,22 @@ router.post('/apple', loginLimiter, asyncHandler(async (req, res) => {
 
   const verifiedSub = applePayload.sub || appleId;
   const verifiedEmail = applePayload.email ? applePayload.email.toLowerCase() : (email ? email.trim().toLowerCase() : `apple_${verifiedSub}@aura.app`);
-  const isSeeratApple = verifiedEmail === 'seerat@souldoctorapp.com' ||
-    verifiedEmail.includes('seerat') ||
-    (typeof name === 'string' && name.toLowerCase().includes('seerat'));
 
-  let user = await User.findOne({
-    $or: [
-      { appleId: verifiedSub },
-      { email: verifiedEmail },
-      ...(isSeeratApple ? [{ email: 'seerat@souldoctorapp.com' }] : [])
-    ]
-  });
-
+  let user = await User.findOne({ $or: [{ appleId: verifiedSub }, { email: verifiedEmail }] });
   if (!user) {
     user = await User.create({
-      name: name ? name.trim() : (isSeeratApple ? 'Seerat' : 'Apple User'),
-      email: isSeeratApple ? 'seerat@souldoctorapp.com' : verifiedEmail,
+      name: name ? name.trim() : 'Apple User',
+      email: verifiedEmail,
       appleId: verifiedSub,
       emailVerified: true,
       photos: [],
-      ...(isSeeratApple ? { phone: '+12025550199', phoneVerified: true, isPhoneVerified: true, onboardingCompleted: false } : {})
+      ...(verifiedEmail === 'seerat@souldoctorapp.com' ? { phone: '+12025550199', phoneVerified: true, isPhoneVerified: true, onboardingCompleted: false } : {})
     });
   } else {
-    if (verifiedSub && !user.appleId) {
+    if (!user.appleId && verifiedSub) {
       user.appleId = verifiedSub;
     }
-    if (isSeeratApple) {
+    if (verifiedEmail === 'seerat@souldoctorapp.com') {
       user.onboardingCompleted = false;
       if (!user.phone) {
         user.phone = '+12025550199';

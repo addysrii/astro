@@ -786,6 +786,279 @@ router.get('/recommendations', protect, asyncHandler(async (req, res) => {
   res.json(responseData);
 }));
 
+/**
+ * Deterministically obfuscate coordinates to protect exact home/residential coordinates (Section 8: Privacy & Safety)
+ * Adds an approximate 350m - 750m displacement so exact location is never exposed on the map.
+ */
+function getObfuscatedCoordinates(lat, lon, id) {
+  if (typeof lat !== 'number' || typeof lon !== 'number' || isNaN(lat) || isNaN(lon)) return null;
+  const hash = String(id).split('').reduce((acc, c) => ((acc << 5) - acc) + c.charCodeAt(0), 0);
+  const angle = (Math.abs(hash) % 360) * (Math.PI / 180);
+  const offsetMeters = 350 + (Math.abs(hash >> 3) % 400);
+  const earthRadius = 6371000;
+  const dLat = (offsetMeters * Math.cos(angle)) / earthRadius * (180 / Math.PI);
+  const dLon = (offsetMeters * Math.sin(angle)) / (earthRadius * Math.cos((lat * Math.PI) / 180)) * (180 / Math.PI);
+  return {
+    latitude: Number((lat + dLat).toFixed(5)),
+    longitude: Number((lon + dLon).toFixed(5)),
+  };
+}
+
+// GET /api/matches/explore - Aura Explore location-based map discovery endpoint
+router.get('/explore', protect, asyncHandler(async (req, res) => {
+  const [currentUser, blockedMe, existingMatches] = await Promise.all([
+    User.findById(req.user._id)
+      .select('gender interestedIn sexualOrientation likes passes blockedUsers isPaused latitude longitude location birthCity zodiacSign moonSign dob name tier planSelected isPremium vedicChart mulank bhagyank')
+      .lean(),
+    User.find({ blockedUsers: req.user._id }).select('_id').lean(),
+    Match.find({ users: req.user._id }).select('users').lean(),
+  ]);
+
+  if (!currentUser) {
+    res.status(401);
+    throw new Error('User not found');
+  }
+
+  if (currentUser.isPaused) {
+    return res.json({ success: true, count: 0, profiles: [], message: 'Your profile is currently paused.' });
+  }
+
+  const { resolveLocation } = require('../services/locationService');
+
+  // Resolve Map Viewport Center
+  let centerLat = parseFloat(req.query.lat);
+  let centerLng = parseFloat(req.query.lng);
+
+  if (isNaN(centerLat) || isNaN(centerLng)) {
+    if (typeof currentUser.latitude === 'number' && typeof currentUser.longitude === 'number') {
+      centerLat = currentUser.latitude;
+      centerLng = currentUser.longitude;
+    } else {
+      const locResolved = await resolveLocation(currentUser.location || currentUser.birthCity || 'New Delhi');
+      centerLat = locResolved.lat || 28.6139;
+      centerLng = locResolved.lon || 77.2090;
+    }
+  }
+
+  const radiusKm = Math.min(Math.max(parseFloat(req.query.radiusKm) || 50, 5), 200);
+  const minAge = parseInt(req.query.minAge, 10) || 18;
+  const maxAge = parseInt(req.query.maxAge, 10) || 75;
+  const filterGender = req.query.gender; // 'women', 'men', 'everyone'
+  const verifiedOnly = req.query.isVerified === 'true';
+  const minGunasVal = parseFloat(req.query.minGunas) || 0;
+  const zodiacFilter = req.query.zodiacSign;
+  const limit = Math.min(parseInt(req.query.limit, 10) || 60, 100);
+
+  const blockedMeIds = blockedMe.map((u) => u._id);
+  const matchedUserIds = existingMatches.flatMap((m) =>
+    (m.users || []).filter((u) => u.toString() !== currentUser._id.toString())
+  );
+
+  const excludeIds = [
+    currentUser._id,
+    ...(currentUser.blockedUsers || []),
+    ...blockedMeIds,
+    ...matchedUserIds,
+  ];
+
+  // Helper functions for precise gender classification
+  const isMan = (g) => {
+    if (!g) return false;
+    const s = String(g).trim().toLowerCase();
+    return s === 'man' || s === 'men' || s === 'male' || s === 'trans man';
+  };
+  const isWoman = (g) => {
+    if (!g) return false;
+    const s = String(g).trim().toLowerCase();
+    return s === 'woman' || s === 'women' || s === 'female' || s === 'trans woman';
+  };
+  const isNonBinary = (g) => {
+    if (!g) return false;
+    const s = String(g).trim().toLowerCase();
+    return s.includes('non-binary') || s.includes('nonbinary') || s.includes('other');
+  };
+
+  const parsePreferences = (val) => {
+    if (!val) return { wantsWomen: false, wantsMen: false, wantsNonBinary: false, wantsEveryone: true };
+    const items = (Array.isArray(val) ? val : String(val).split(',')).map((s) => s.trim().toLowerCase());
+    if (items.some((i) => i === 'everyone' || i === 'open' || i === 'all')) {
+      return { wantsWomen: true, wantsMen: true, wantsNonBinary: true, wantsEveryone: true };
+    }
+    const wantsWomen = items.some((i) => i === 'women' || i === 'woman' || i === 'female');
+    const wantsMen = items.some((i) => i === 'men' || i === 'man' || i === 'male');
+    const wantsNonBinary = items.some((i) => i.includes('non-binary') || i.includes('nonbinary') || i.includes('other'));
+    return { wantsWomen, wantsMen, wantsNonBinary, wantsEveryone: false };
+  };
+
+  const currentUserGender = currentUser.gender || '';
+  const currentUserOrientations = (
+    Array.isArray(currentUser.sexualOrientation)
+      ? currentUser.sexualOrientation
+      : [currentUser.sexualOrientation || 'Straight']
+  ).map((o) => String(o).toLowerCase());
+  const currentUserPrefs = parsePreferences(filterGender || currentUser.interestedIn);
+
+  let targetGenderRegexes = [];
+  if (!currentUserPrefs.wantsEveryone) {
+    if (currentUserPrefs.wantsWomen) targetGenderRegexes.push(/^(woman|women|female|trans woman)$/i);
+    if (currentUserPrefs.wantsMen) targetGenderRegexes.push(/^(man|men|male|trans man)$/i);
+    if (currentUserPrefs.wantsNonBinary) targetGenderRegexes.push(/^(non-binary|nonbinary|other|non-binary people)$/i);
+  }
+
+  const query = {
+    _id: { $nin: excludeIds },
+    gender: { $exists: true, $ne: null, $nin: ['', 'undefined'] },
+    isPaused: { $ne: true },
+  };
+  if (targetGenderRegexes.length > 0) {
+    query.gender = { $in: targetGenderRegexes };
+  }
+  if (verifiedOnly) {
+    query.isVerified = true;
+  }
+
+  // Fetch candidates from DB
+  let candidates = await User.find(query)
+    .select(
+      'name dob gender photos photo bio zodiacSign moonSign mulank bhagyank location height ' +
+      'sexualOrientation interestedIn relationshipIntent relationshipGoals lookingFor profession ' +
+      'education languages interests prompts isVerified score vedicChart latitude longitude isIncognito ' +
+      'likes tier planSelected'
+    )
+    .limit(limit * 3)
+    .lean();
+
+  const getAge = (dobString) => {
+    if (!dobString) return 25;
+    const today = new Date();
+    const birthDate = new Date(dobString);
+    let age = today.getFullYear() - birthDate.getFullYear();
+    const m = today.getMonth() - birthDate.getMonth();
+    if (m < 0 || (m === 0 && today.getDate() < birthDate.getDate())) age--;
+    return age;
+  };
+
+  // Filter candidates for mutual orientation & incognito rules
+  candidates = candidates.filter((candidate) => {
+    if (!candidate.gender) return false;
+    const candAge = getAge(candidate.dob);
+    if (candAge < minAge || candAge > maxAge) return false;
+
+    if (candidate.isIncognito) {
+      const candLikes = (candidate.likes || []).map((id) => id.toString());
+      if (!candLikes.includes(currentUser._id.toString())) return false;
+    }
+
+    const candGender = candidate.gender;
+    const candOrientations = (
+      Array.isArray(candidate.sexualOrientation)
+        ? candidate.sexualOrientation
+        : [candidate.sexualOrientation || 'Straight']
+    ).map((o) => String(o).toLowerCase());
+    const candPrefs = parsePreferences(candidate.interestedIn);
+
+    if (!candPrefs.wantsEveryone) {
+      if (isMan(currentUserGender) && !candPrefs.wantsMen) return false;
+      if (isWoman(currentUserGender) && !candPrefs.wantsWomen) return false;
+      if (isNonBinary(currentUserGender) && !candPrefs.wantsNonBinary) return false;
+    }
+
+    if (isMan(currentUserGender)) {
+      if (isWoman(candGender) && candOrientations.some((o) => o.includes('lesbian'))) return false;
+      if (isMan(candGender) && !candOrientations.some((o) => o.includes('gay') || o.includes('bisexual') || o.includes('pansexual')) && !candPrefs.wantsMen) return false;
+    } else if (isWoman(currentUserGender)) {
+      if (isMan(candGender) && candOrientations.some((o) => o.includes('gay'))) return false;
+      if (isWoman(candGender) && !candOrientations.some((o) => o.includes('lesbian') || o.includes('bisexual') || o.includes('pansexual')) && !candPrefs.wantsWomen) return false;
+    }
+
+    return true;
+  });
+
+  const exploreProfiles = [];
+
+  for (const candidate of candidates) {
+    let candLat = candidate.latitude;
+    let candLng = candidate.longitude;
+
+    // If candidate has no lat/lng, generate realistic city-based dispersion
+    if (typeof candLat !== 'number' || typeof candLng !== 'number' || isNaN(candLat) || isNaN(candLng)) {
+      const candCityStr = candidate.location || candidate.birthCity || '';
+      const resolved = await resolveLocation(candCityStr || 'New Delhi');
+      if (resolved && resolved.lat && resolved.lon) {
+        // Disperse organically across the city neighborhood
+        const seed = parseInt(String(candidate._id).substring(18, 24), 16) || 42;
+        const radiusSpreadMeters = 1000 + (seed % 10000); // 1 to 11 km
+        const angle = (seed % 360) * (Math.PI / 180);
+        const earthR = 6371000;
+        candLat = resolved.lat + (radiusSpreadMeters * Math.cos(angle)) / earthR * (180 / Math.PI);
+        candLng = resolved.lon + (radiusSpreadMeters * Math.sin(angle)) / (earthR * Math.cos((resolved.lat * Math.PI) / 180)) * (180 / Math.PI);
+      } else {
+        candLat = centerLat;
+        candLng = centerLng;
+      }
+    }
+
+    const dist = getDistanceKm(centerLat, centerLng, candLat, candLng);
+    if (dist !== null && dist > radiusKm) continue;
+
+    const obfuscated = getObfuscatedCoordinates(candLat, candLng, candidate._id);
+    if (!obfuscated) continue;
+
+    const comp = computeCompatibility(currentUser, candidate);
+    if (minGunasVal > 0 && (comp.gunaPoints || 0) < minGunasVal) continue;
+
+    if (zodiacFilter) {
+      const zArr = zodiacFilter.split(',').map((z) => z.trim().toLowerCase());
+      const candSign = (candidate.zodiacSign || '').toLowerCase();
+      if (!zArr.some((z) => candSign.includes(z) || z.includes(candSign))) continue;
+    }
+
+    const photos = Array.isArray(candidate.photos) && candidate.photos.length > 0 ? candidate.photos : (candidate.photo ? [candidate.photo] : []);
+
+    exploreProfiles.push({
+      _id: candidate._id,
+      name: candidate.name || 'Member',
+      age: getAge(candidate.dob),
+      gender: candidate.gender,
+      photos,
+      photo: photos[0] || null,
+      bio: candidate.bio || '',
+      prompts: candidate.prompts || [],
+      isVerified: Boolean(candidate.isVerified),
+      location: candidate.location || 'Nearby',
+      distanceKm: dist !== null ? Math.max(dist, 1) : 2,
+      coordinates: obfuscated,
+      zodiacSign: candidate.zodiacSign || 'Aura',
+      moonSign: candidate.moonSign || candidate.vedicChart?.chandraRashi || '',
+      profession: candidate.profession || '',
+      relationshipIntent: candidate.relationshipIntent || '',
+      compatibility: {
+        score: comp.score || 80,
+        gunaPoints: comp.gunaPoints || 24,
+        whyText: comp.whyText || 'Harmonious elemental alignment',
+      },
+    });
+
+    if (exploreProfiles.length >= limit) break;
+  }
+
+  // Sort by highest compatibility score first, then closest distance
+  exploreProfiles.sort((a, b) => {
+    if (b.compatibility.score !== a.compatibility.score) {
+      return b.compatibility.score - a.compatibility.score;
+    }
+    return a.distanceKm - b.distanceKm;
+  });
+
+  res.json({
+    success: true,
+    center: { latitude: centerLat, longitude: centerLng },
+    radiusKm,
+    count: exploreProfiles.length,
+    profiles: exploreProfiles,
+  });
+}));
+
 // POST like target user
 router.post('/like', protect, asyncHandler(async (req, res) => {
   const { targetUserId } = req.body;
