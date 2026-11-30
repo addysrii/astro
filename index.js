@@ -205,6 +205,8 @@ app.get(['/api/app-config', '/app-config'], async (req, res) => {
       freeSuperLikesWeekly: config.freeSuperLikesWeekly,
       freeMissHeartsDaily: config.freeMissHeartsDaily,
       announcementBanner: config.announcementBanner,
+      marketingBanners: config.marketingBanners || [],
+      launchPromoModal: config.launchPromoModal || {},
     });
   } catch (err) {
     res.json({
@@ -213,6 +215,8 @@ app.get(['/api/app-config', '/app-config'], async (req, res) => {
       minAndroidVersion: '0.2.4',
       forceUpdate: false,
       maintenanceMode: false,
+      marketingBanners: [],
+      launchPromoModal: {},
     });
   }
 });

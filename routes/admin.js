@@ -1177,7 +1177,8 @@ router.put('/config', asyncHandler(async (req, res) => {
   const allowedFields = [
     'minIosVersion', 'minAndroidVersion', 'forceUpdate', 'updateMessage',
     'storeUrlIos', 'storeUrlAndroid', 'maintenanceMode', 'maintenanceMessage',
-    'freeDailySwipes', 'freeSuperLikesWeekly', 'freeMissHeartsDaily', 'announcementBanner'
+    'freeDailySwipes', 'freeSuperLikesWeekly', 'freeMissHeartsDaily', 'announcementBanner',
+    'marketingBanners', 'launchPromoModal'
   ];
 
   allowedFields.forEach(f => {
@@ -1202,6 +1203,8 @@ router.put('/config', asyncHandler(async (req, res) => {
       maintenanceMode: config.maintenanceMode,
       maintenanceMessage: config.maintenanceMessage,
       announcementBanner: config.announcementBanner,
+      marketingBanners: config.marketingBanners,
+      launchPromoModal: config.launchPromoModal,
       forceUpdate: config.forceUpdate,
       updateMessage: config.updateMessage,
     });
