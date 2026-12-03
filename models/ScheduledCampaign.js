@@ -1,4 +1,5 @@
 const mongoose = require('mongoose');
+const { DEFAULT_EMAIL_WEBHOOK_URL } = require('../utils/emailWebhook');
 
 const scheduledCampaignSchema = new mongoose.Schema({
   subject: { type: String, required: true, trim: true, maxlength: 200 },
@@ -8,8 +9,11 @@ const scheduledCampaignSchema = new mongoose.Schema({
   ctaUrl: { type: String, default: '', trim: true, maxlength: 2048 },
   senderEmail: { type: String, default: '', trim: true, maxlength: 254 },
   logoUrl: { type: String, default: '', trim: true, maxlength: 2048 },
+  webhookUrl: { type: String, required: true, default: DEFAULT_EMAIL_WEBHOOK_URL, maxlength: 2048 },
   filterCity: { type: String, default: 'all', trim: true, maxlength: 100 },
   filterInterest: { type: String, default: 'all', trim: true, maxlength: 50 },
+  isTest: { type: Boolean, default: false },
+  testEmail: { type: String, default: '', trim: true, maxlength: 254 },
   timezone: { type: String, default: 'Asia/Kolkata', enum: ['Asia/Kolkata'] },
   scheduledAt: { type: Date, required: true },
   nextAttemptAt: { type: Date, required: true },

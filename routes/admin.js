@@ -15,6 +15,7 @@ const SupportTicket = require('../models/SupportTicket');
 const DeletionReason = require('../models/DeletionReason');
 const ScheduledCampaign = require('../models/ScheduledCampaign');
 const { parseIstDateTime } = require('../utils/istTime');
+const { resolveEmailWebhookUrl } = require('../utils/emailWebhook');
 const { createNotification } = require('../utils/notifications');
 
 const { createRateLimiter } = require('../middleware/rateLimiter');
@@ -176,6 +177,26 @@ const getScheduledAt = (value) => {
   return scheduledAt;
 };
 
+const runScheduleDatabaseOperation = async (res, operation) => {
+  if (mongoose.connection.readyState !== 1) {
+    res.status(503);
+    throw new Error('Email scheduling is temporarily unavailable because MongoDB is not connected.');
+  }
+
+  try {
+    return await operation();
+  } catch (error) {
+    if (error.name === 'ValidationError' || error.name === 'CastError') {
+      res.status(400);
+      throw error;
+    }
+
+    console.error('[Email Schedule] MongoDB operation failed:', error.message);
+    res.status(503);
+    throw new Error('Email scheduling is temporarily unavailable because MongoDB could not complete the request.');
+  }
+};
+
 const validateCampaignFields = (body) => {
   const requiredTextFields = ['subject', 'headline', 'bodyText'];
   for (const field of requiredTextFields) {
@@ -218,17 +239,27 @@ const validateCampaignFields = (body) => {
 };
 
 router.get('/email-schedules', asyncHandler(async (req, res) => {
-  const schedules = await ScheduledCampaign.find()
+  const schedules = await runScheduleDatabaseOperation(res, () => ScheduledCampaign.find()
     .sort({ scheduledAt: -1 })
     .limit(100)
-    .lean();
+    .lean());
   res.json({ success: true, schedules });
 }));
 
 router.post('/email-schedules', asyncHandler(async (req, res) => {
   validateCampaignFields(req.body);
   const scheduledAt = getScheduledAt(req.body.scheduledAt);
-  const schedule = await ScheduledCampaign.create({
+  const isTest = req.body.isTest === true;
+  if (
+    isTest &&
+    (typeof req.body.testEmail !== 'string' ||
+      !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(req.body.testEmail.trim()))
+  ) {
+    res.status(400);
+    throw new Error('Enter a valid test recipient email address.');
+  }
+
+  const schedule = await runScheduleDatabaseOperation(res, () => ScheduledCampaign.create({
     subject: req.body.subject.trim(),
     headline: req.body.headline.trim(),
     bodyText: req.body.bodyText,
@@ -236,13 +267,16 @@ router.post('/email-schedules', asyncHandler(async (req, res) => {
     ctaUrl: typeof req.body.ctaUrl === 'string' ? req.body.ctaUrl.trim() : '',
     senderEmail: typeof req.body.senderEmail === 'string' ? req.body.senderEmail.trim() : '',
     logoUrl: typeof req.body.logoUrl === 'string' ? req.body.logoUrl.trim() : '',
+    webhookUrl: resolveEmailWebhookUrl(req.body.webhookUrl),
     filterCity: typeof req.body.filterCity === 'string' ? req.body.filterCity.trim() : 'all',
     filterInterest: typeof req.body.filterInterest === 'string' ? req.body.filterInterest.trim() : 'all',
+    isTest,
+    testEmail: isTest ? req.body.testEmail.trim() : '',
     timezone: 'Asia/Kolkata',
     scheduledAt,
     nextAttemptAt: scheduledAt,
     createdBy: req.admin?.user || 'admin',
-  });
+  }));
 
   res.status(201).json({ success: true, schedule });
 }));
@@ -254,7 +288,7 @@ router.put('/email-schedules/:id', asyncHandler(async (req, res) => {
   }
 
   const scheduledAt = getScheduledAt(req.body.scheduledAt);
-  const schedule = await ScheduledCampaign.findOneAndUpdate(
+  const schedule = await runScheduleDatabaseOperation(res, () => ScheduledCampaign.findOneAndUpdate(
     { _id: req.params.id, status: 'scheduled' },
     {
       $set: {
@@ -265,7 +299,7 @@ router.put('/email-schedules/:id', asyncHandler(async (req, res) => {
       },
     },
     { new: true, runValidators: true }
-  );
+  ));
 
   if (!schedule) {
     res.status(409);
@@ -280,11 +314,11 @@ router.delete('/email-schedules/:id', asyncHandler(async (req, res) => {
     throw new Error('Invalid scheduled campaign ID.');
   }
 
-  const schedule = await ScheduledCampaign.findOneAndUpdate(
+  const schedule = await runScheduleDatabaseOperation(res, () => ScheduledCampaign.findOneAndUpdate(
     { _id: req.params.id, status: 'scheduled' },
     { $set: { status: 'canceled', lockedUntil: null } },
     { new: true }
-  );
+  ));
 
   if (!schedule) {
     res.status(409);

@@ -1,23 +1,25 @@
 const ScheduledCampaign = require('../models/ScheduledCampaign');
+const mongoose = require('mongoose');
+const { resolveEmailWebhookUrl } = require('../utils/emailWebhook');
 
 const POLL_INTERVAL_MS = 5000;
 const REQUEST_TIMEOUT_MS = 60000;
 const LOCK_DURATION_MS = 3 * 60 * 1000;
 const MAX_ATTEMPTS = 3;
-const DEFAULT_WEBHOOK_URL = 'https://script.google.com/macros/s/AKfycbyFZ7WWbsEZsRVZd63R0NnoNaZ2H-EcMmfp836YNWJ3fRihCGyCuFtCNQ5nUHcp0SfX/exec';
-
 let timer = null;
 let isProcessing = false;
 
-const getWebhookUrl = () => process.env.EMAIL_STUDIO_WEBHOOK_URL || DEFAULT_WEBHOOK_URL;
-
 const buildWebhookBody = (campaign) => new URLSearchParams({
   action: 'broadcastEmail',
-  isTest: 'false',
+  isTest: campaign.isTest ? 'true' : 'false',
   senderEmail: campaign.senderEmail || '',
   logoUrl: campaign.logoUrl || '',
-  filterCity: campaign.filterCity || 'all',
-  filterInterest: campaign.filterInterest || 'all',
+  ...(campaign.isTest
+    ? { testEmail: campaign.testEmail || '' }
+    : {
+      filterCity: campaign.filterCity || 'all',
+      filterInterest: campaign.filterInterest || 'all',
+    }),
   subject: campaign.subject,
   headline: campaign.headline,
   bodyText: campaign.bodyText,
@@ -25,25 +27,28 @@ const buildWebhookBody = (campaign) => new URLSearchParams({
   ctaUrl: campaign.ctaUrl || '',
 }).toString();
 
-const dispatchCampaign = async (campaign) => {
+const postToWebhook = async (webhookUrl, body) => {
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
 
   try {
-    const response = await fetch(getWebhookUrl(), {
+    const response = await fetch(resolveEmailWebhookUrl(webhookUrl), {
       method: 'POST',
       headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-      body: buildWebhookBody(campaign),
+      body,
       signal: controller.signal,
       redirect: 'follow',
     });
 
     const responseText = await response.text();
     if (!response.ok) {
-      throw new Error(`Email webhook returned HTTP ${response.status}.`);
+      throw new Error(`Email webhook returned HTTP ${response.status}: ${responseText.slice(0, 500)}`);
     }
 
     if (responseText) {
+      if (/^\s*error\b/i.test(responseText)) {
+        throw new Error(responseText.slice(0, 500));
+      }
       try {
         const result = JSON.parse(responseText);
         if (result && result.success === false) {
@@ -51,18 +56,25 @@ const dispatchCampaign = async (campaign) => {
         }
       } catch (error) {
         if (error instanceof SyntaxError) {
-          return;
+          return responseText.slice(0, 500);
         }
         throw error;
       }
     }
+    return responseText.slice(0, 500);
   } finally {
     clearTimeout(timeout);
   }
 };
 
+const dispatchCampaign = async (campaign) => postToWebhook(
+  campaign.webhookUrl,
+  buildWebhookBody(campaign)
+);
+
 const processNextCampaign = async () => {
   if (isProcessing) return;
+  if (mongoose.connection.readyState !== 1) return;
   isProcessing = true;
 
   try {
