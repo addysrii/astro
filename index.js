@@ -267,6 +267,8 @@ server.listen(PORT, () => {
   if (process.env.NODE_ENV !== 'test') {
     const { startSubscriptionExpiryCron } = require('./services/subscriptionExpiryWorker');
     startSubscriptionExpiryCron({ intervalMs: 10 * 60 * 1000 });
+    const { startEmailScheduleWorker } = require('./services/emailScheduleWorker');
+    startEmailScheduleWorker();
 
     // Pre-warm Google OAuth certs in background so first login verifies instantly in <1ms
     try {
@@ -306,6 +308,13 @@ const gracefulShutdown = async (signal = 'SIGTERM', options = {}) => {
     console.log('[Worker] Stopped subscription expiry worker.');
   } catch (workerErr) {
     console.error('[Worker] Error stopping subscription worker:', workerErr.message);
+  }
+  try {
+    const { stopEmailScheduleWorker } = require('./services/emailScheduleWorker');
+    stopEmailScheduleWorker();
+    console.log('[Email Schedule] Stopped campaign worker.');
+  } catch (workerErr) {
+    console.error('[Email Schedule] Error stopping campaign worker:', workerErr.message);
   }
 
   // 2. Stop accepting new Socket.IO connections & disconnect active sockets

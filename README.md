@@ -26,3 +26,5 @@ API highlights:
 - `GET /api/matches` — list candidate matches (placeholder)
 - `POST /api/messages` — send message
 
+Email Studio campaigns can be scheduled, listed, rescheduled, and canceled through the authenticated `/api/admin/email-schedules` endpoints. The schedule input is interpreted as `Asia/Kolkata` local time and stored as a UTC date in MongoDB. The backend worker polls persisted schedules, so it must be running for due campaigns to dispatch. `EMAIL_STUDIO_WEBHOOK_URL` optionally overrides the existing Google Apps Script delivery endpoint. The webhook remains responsible for actual email delivery and template rendering.
+

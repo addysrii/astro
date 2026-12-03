@@ -1,5 +1,6 @@
 const express = require('express');
 const router = express.Router();
+const mongoose = require('mongoose');
 const jwt = require('jsonwebtoken');
 const asyncHandler = require('express-async-handler');
 const User = require('../models/User');
@@ -12,6 +13,8 @@ const AppConfig = require('../models/AppConfig');
 const Coupon = require('../models/Coupon');
 const SupportTicket = require('../models/SupportTicket');
 const DeletionReason = require('../models/DeletionReason');
+const ScheduledCampaign = require('../models/ScheduledCampaign');
+const { parseIstDateTime } = require('../utils/istTime');
 const { createNotification } = require('../utils/notifications');
 
 const { createRateLimiter } = require('../middleware/rateLimiter');
@@ -161,6 +164,134 @@ const adminProtect = (req, res, next) => {
 
 // Protect all admin management endpoints
 router.use(adminProtect);
+
+const getScheduledAt = (value) => {
+  const scheduledAt = parseIstDateTime(value);
+  if (scheduledAt.getTime() < Date.now() + 60 * 1000) {
+    throw new Error('Choose a send time at least one minute in the future (IST).');
+  }
+  if (scheduledAt.getTime() > Date.now() + 365 * 24 * 60 * 60 * 1000) {
+    throw new Error('Email campaigns can only be scheduled up to one year ahead.');
+  }
+  return scheduledAt;
+};
+
+const validateCampaignFields = (body) => {
+  const requiredTextFields = ['subject', 'headline', 'bodyText'];
+  for (const field of requiredTextFields) {
+    if (typeof body[field] !== 'string' || !body[field].trim()) {
+      throw new Error(`${field} is required.`);
+    }
+  }
+
+  if (body.subject.length > 200 || body.headline.length > 200 || body.bodyText.length > 20000) {
+    throw new Error('Campaign content exceeds the allowed length.');
+  }
+
+  if (body.ctaUrl) {
+    let ctaUrl;
+    try {
+      ctaUrl = new URL(body.ctaUrl);
+    } catch (_) {
+      throw new Error('Button destination must be a valid URL.');
+    }
+    if (!['http:', 'https:'].includes(ctaUrl.protocol)) {
+      throw new Error('Button destination must use HTTP or HTTPS.');
+    }
+  }
+
+  if (body.logoUrl) {
+    let logoUrl;
+    try {
+      logoUrl = new URL(body.logoUrl);
+    } catch (_) {
+      throw new Error('Brand logo must be a valid URL.');
+    }
+    if (!['http:', 'https:'].includes(logoUrl.protocol)) {
+      throw new Error('Brand logo URL must use HTTP or HTTPS.');
+    }
+  }
+
+  if (body.senderEmail && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(body.senderEmail)) {
+    throw new Error('Sender email must be valid.');
+  }
+};
+
+router.get('/email-schedules', asyncHandler(async (req, res) => {
+  const schedules = await ScheduledCampaign.find()
+    .sort({ scheduledAt: -1 })
+    .limit(100)
+    .lean();
+  res.json({ success: true, schedules });
+}));
+
+router.post('/email-schedules', asyncHandler(async (req, res) => {
+  validateCampaignFields(req.body);
+  const scheduledAt = getScheduledAt(req.body.scheduledAt);
+  const schedule = await ScheduledCampaign.create({
+    subject: req.body.subject.trim(),
+    headline: req.body.headline.trim(),
+    bodyText: req.body.bodyText,
+    ctaText: typeof req.body.ctaText === 'string' ? req.body.ctaText.trim() : '',
+    ctaUrl: typeof req.body.ctaUrl === 'string' ? req.body.ctaUrl.trim() : '',
+    senderEmail: typeof req.body.senderEmail === 'string' ? req.body.senderEmail.trim() : '',
+    logoUrl: typeof req.body.logoUrl === 'string' ? req.body.logoUrl.trim() : '',
+    filterCity: typeof req.body.filterCity === 'string' ? req.body.filterCity.trim() : 'all',
+    filterInterest: typeof req.body.filterInterest === 'string' ? req.body.filterInterest.trim() : 'all',
+    timezone: 'Asia/Kolkata',
+    scheduledAt,
+    nextAttemptAt: scheduledAt,
+    createdBy: req.admin?.user || 'admin',
+  });
+
+  res.status(201).json({ success: true, schedule });
+}));
+
+router.put('/email-schedules/:id', asyncHandler(async (req, res) => {
+  if (!mongoose.Types.ObjectId.isValid(req.params.id)) {
+    res.status(400);
+    throw new Error('Invalid scheduled campaign ID.');
+  }
+
+  const scheduledAt = getScheduledAt(req.body.scheduledAt);
+  const schedule = await ScheduledCampaign.findOneAndUpdate(
+    { _id: req.params.id, status: 'scheduled' },
+    {
+      $set: {
+        scheduledAt,
+        nextAttemptAt: scheduledAt,
+        attempts: 0,
+        lastError: '',
+      },
+    },
+    { new: true, runValidators: true }
+  );
+
+  if (!schedule) {
+    res.status(409);
+    throw new Error('Only pending scheduled campaigns can be rescheduled.');
+  }
+  res.json({ success: true, schedule });
+}));
+
+router.delete('/email-schedules/:id', asyncHandler(async (req, res) => {
+  if (!mongoose.Types.ObjectId.isValid(req.params.id)) {
+    res.status(400);
+    throw new Error('Invalid scheduled campaign ID.');
+  }
+
+  const schedule = await ScheduledCampaign.findOneAndUpdate(
+    { _id: req.params.id, status: 'scheduled' },
+    { $set: { status: 'canceled', lockedUntil: null } },
+    { new: true }
+  );
+
+  if (!schedule) {
+    res.status(409);
+    throw new Error('Only pending scheduled campaigns can be canceled.');
+  }
+  res.json({ success: true, schedule });
+}));
 
 // ── GET /api/admin/stats: Real-time Analytics & Business Growth Metrics ──────
 router.get('/stats', asyncHandler(async (req, res) => {

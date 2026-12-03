@@ -9,7 +9,7 @@
     "dev": "nodemon index.js",
     "clean-db": "node utils/cleanDb.js",
     "seed-db": "node utils/seedDb.js",
-    "test": "node tests/vedicAstrology.test.js && node tests/security_regression.test.js"
+    "test": "node tests/vedicAstrology.test.js && node tests/security_regression.test.js && node tests/emailSchedule.test.js"
   },
   "dependencies": {
     "@aws-sdk/client-rekognition": "^3.1109.0",
