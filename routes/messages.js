@@ -417,11 +417,13 @@ router.post('/miss-minutes-chat', protect, asyncHandler(async (req, res) => {
     });
   }
 
-  let targetUser = candidateData;
-  if (candidateUserId && (!targetUser || !targetUser.name)) {
-    const fetched = await User.findById(candidateUserId);
+  let targetUser = candidateData || null;
+  if (candidateUserId) {
+    const fetched = await User.findById(candidateUserId).select(
+      'name age gender bio city location job occupation education lookingFor zodiacSign sunSign moonSign nakshatra risingSign interests prompts astroChart birthDate'
+    );
     if (fetched) {
-      targetUser = { ...fetched.toObject(), ...targetUser };
+      targetUser = { ...(targetUser || {}), ...fetched.toObject() };
     }
   }
 
@@ -503,6 +505,81 @@ router.put('/:id', protect, asyncHandler(async (req, res) => {
   }
 
   res.json(message);
+}));
+
+// Toggle emoji reaction on a message — POST /api/messages/:id/react
+// Body: { emoji: '❤️' }
+router.post('/:id/react', protect, asyncHandler(async (req, res) => {
+  const rawEmoji = typeof req.body?.emoji === 'string' ? req.body.emoji.trim() : '';
+  if (!rawEmoji || rawEmoji.length > 16) {
+    res.status(400);
+    throw new Error('A valid reaction emoji is required');
+  }
+
+  const mongoose = require('mongoose');
+  if (!mongoose.Types.ObjectId.isValid(req.params.id)) {
+    res.status(404);
+    throw new Error('Message not found');
+  }
+
+  const message = await Message.findById(req.params.id);
+  if (!message) {
+    res.status(404);
+    throw new Error('Message not found');
+  }
+
+  const currentUserId = req.user._id.toString();
+  const isParticipant =
+    (message.from && message.from.toString() === currentUserId) ||
+    (message.to && message.to.toString() === currentUserId);
+
+  if (!isParticipant) {
+    res.status(403);
+    throw new Error('Unauthorized: You are not a participant in this conversation');
+  }
+
+  message.reactions = Array.isArray(message.reactions) ? message.reactions : [];
+  const existingIdx = message.reactions.findIndex(
+    (r) => r.userId && r.userId.toString() === currentUserId
+  );
+
+  if (existingIdx >= 0) {
+    if (message.reactions[existingIdx].emoji === rawEmoji) {
+      // Toggle off same reaction
+      message.reactions.splice(existingIdx, 1);
+    } else {
+      // Switch to new reaction
+      message.reactions[existingIdx].emoji = rawEmoji;
+      message.reactions[existingIdx].createdAt = new Date();
+    }
+  } else {
+    message.reactions.push({
+      userId: req.user._id,
+      emoji: rawEmoji,
+      createdAt: new Date(),
+    });
+  }
+
+  await message.save();
+
+  const normalizedReactions = message.reactions.map((r) => ({
+    userId: r.userId.toString(),
+    emoji: r.emoji,
+  }));
+
+  const io = req.app.get('io');
+  if (io) {
+    io.to(message.from.toString()).to(message.to.toString()).emit('message_reaction', {
+      _id: message._id.toString(),
+      reactions: normalizedReactions,
+    });
+  }
+
+  res.json({
+    success: true,
+    _id: message._id.toString(),
+    reactions: normalizedReactions,
+  });
 }));
 
 // Delete a message — DELETE /api/messages/:id

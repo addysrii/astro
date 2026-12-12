@@ -17,6 +17,20 @@ const ScheduledCampaign = require('../models/ScheduledCampaign');
 const { parseIstDateTime } = require('../utils/istTime');
 const { resolveEmailWebhookUrl } = require('../utils/emailWebhook');
 const { createNotification } = require('../utils/notifications');
+const multer = require('multer');
+const { uploadToCloudinary } = require('../utils/cloudinary');
+
+const marketingUpload = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: 8 * 1024 * 1024 }, // 8MB max for high-res banners/posters
+  fileFilter: (req, file, cb) => {
+    if (file.mimetype && file.mimetype.startsWith('image/')) {
+      cb(null, true);
+    } else {
+      cb(new Error('Only image files (JPG, PNG, WebP) are allowed for marketing banners and posters.'));
+    }
+  },
+});
 
 const { createRateLimiter } = require('../middleware/rateLimiter');
 
@@ -1211,6 +1225,22 @@ router.put('/config', asyncHandler(async (req, res) => {
   }
 
   res.json({ success: true, message: 'App configuration updated successfully', config });
+}));
+
+// ── POST /api/admin/upload-marketing-media: Upload Banner or Poster Image ────
+router.post('/upload-marketing-media', marketingUpload.single('image'), asyncHandler(async (req, res) => {
+  if (!req.file || !req.file.buffer) {
+    return res.status(400).json({ success: false, message: 'No image file provided.' });
+  }
+  const result = await uploadToCloudinary(req.file.buffer, {
+    folder: 'aura-app/marketing',
+    resource_type: 'image',
+  });
+  const url = result?.secure_url || result?.url;
+  if (!url) {
+    return res.status(500).json({ success: false, message: 'Image upload failed.' });
+  }
+  res.json({ success: true, url });
 }));
 
 // ── MODULE 12: COUPONS & DISCOUNT MANAGEMENT ─────────────────────────────────

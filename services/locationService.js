@@ -185,8 +185,113 @@ async function resolveLocation(cityInput, birthDate = null) {
   };
 }
 
+/**
+ * Synchronously resolves a user's coordinates from GPS (latitude/longitude)
+ * or falls back to the built-in LOCATION_DATABASE city lookup.
+ * Returns { lat, lon, source: 'gps' | 'city' } or null if unresolvable.
+ */
+function resolveUserCoordsSync(user) {
+  if (!user) return null;
+  if (
+    typeof user.latitude === 'number' &&
+    typeof user.longitude === 'number' &&
+    Number.isFinite(user.latitude) &&
+    Number.isFinite(user.longitude) &&
+    !(user.latitude === 0 && user.longitude === 0)
+  ) {
+    return { lat: user.latitude, lon: user.longitude, source: 'gps' };
+  }
+
+  const locRaw = String(user.location || user.birthCity || '').toLowerCase().trim();
+  if (!locRaw) return null;
+
+  if (LOCATION_DATABASE[locRaw]) {
+    return { lat: LOCATION_DATABASE[locRaw].lat, lon: LOCATION_DATABASE[locRaw].lon, source: 'city' };
+  }
+
+  const primaryCity = locRaw.split(',')[0].trim();
+  if (primaryCity && LOCATION_DATABASE[primaryCity]) {
+    return { lat: LOCATION_DATABASE[primaryCity].lat, lon: LOCATION_DATABASE[primaryCity].lon, source: 'city' };
+  }
+
+  if (primaryCity.length >= 3) {
+    for (const [key, val] of Object.entries(LOCATION_DATABASE)) {
+      if (primaryCity.includes(key) || key.includes(primaryCity)) {
+        return { lat: val.lat, lon: val.lon, source: 'city' };
+      }
+    }
+  }
+
+  return null;
+}
+
+/**
+ * Haversine distance in kilometers between two lat/lon pairs.
+ */
+function haversineDistanceKm(lat1, lon1, lat2, lon2) {
+  if (
+    lat1 === undefined || lon1 === undefined || lat2 === undefined || lon2 === undefined ||
+    lat1 === null || lon1 === null || lat2 === null || lon2 === null
+  ) {
+    return null;
+  }
+  const R = 6371;
+  const dLat = (lat2 - lat1) * Math.PI / 180;
+  const dLon = (lon2 - lon1) * Math.PI / 180;
+  const a =
+    Math.sin(dLat / 2) * Math.sin(dLat / 2) +
+    Math.cos(lat1 * Math.PI / 180) * Math.cos(lat2 * Math.PI / 180) *
+    Math.sin(dLon / 2) * Math.sin(dLon / 2);
+  const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+  return Math.round(R * c);
+}
+
+/**
+ * Computes accurate distance in km between currentUser and candidate.
+ * - Uses real GPS Haversine distance when available.
+ * - Falls back to known city coordinates when GPS is missing.
+ * - Never overwrites real distances > 200 km with fake nearby values.
+ * - Returns null when neither GPS nor known city coordinates can determine distance
+ *   (unless both users share the exact same city name, in which case returns a small local estimate).
+ */
+function computeUserDistanceKm(currentUser, candidate) {
+  const coordsA = resolveUserCoordsSync(currentUser);
+  const coordsB = resolveUserCoordsSync(candidate);
+
+  if (coordsA && coordsB) {
+    const realDist = haversineDistanceKm(coordsA.lat, coordsA.lon, coordsB.lat, coordsB.lon);
+    if (realDist !== null) {
+      if (realDist === 0) {
+        // Same city center fallback or exact same spot -> return >= 1 km (or small intra-city estimate if city-level)
+        if (coordsA.source === 'city' || coordsB.source === 'city') {
+          const seed = parseInt(String(candidate?._id || '123456789012345678901234').substring(18, 24), 16) || 42;
+          return (seed % 6) + 2;
+        }
+        return 1;
+      }
+      return realDist;
+    }
+  }
+
+  // Fallback when coordinates are unresolvable: check exact same city name
+  const myLoc = String(currentUser?.location || currentUser?.birthCity || '').toLowerCase().trim();
+  const candLoc = String(candidate?.location || candidate?.birthCity || '').toLowerCase().trim();
+  const myCity = myLoc.split(',')[0].trim();
+  const candCity = candLoc.split(',')[0].trim();
+
+  if (myCity && candCity && myCity.length >= 3 && candCity.length >= 3 && (myCity.includes(candCity) || candCity.includes(myCity))) {
+    const seed = parseInt(String(candidate?._id || '123456789012345678901234').substring(18, 24), 16) || 42;
+    return (seed % 6) + 2;
+  }
+
+  return null;
+}
+
 module.exports = {
   resolveLocation,
+  resolveUserCoordsSync,
+  haversineDistanceKm,
+  computeUserDistanceKm,
   getHistoricalTimezoneOffsetMinutes,
   LOCATION_DATABASE
 };

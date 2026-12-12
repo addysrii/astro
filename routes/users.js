@@ -8,6 +8,7 @@ const { getZodiacSign } = require('../utils/astrology');
 const { getUserTierPermissions, isSubscriptionActive } = require('../utils/tierLimits');
 const { blockRateLimiter } = require('../middleware/rateLimiter');
 const { generateUniqueReferralCode } = require('../utils/referral');
+const { computeUserDistanceKm, resolveUserCoordsSync } = require('../services/locationService');
 
 router.get('/me', protect, asyncHandler(async (req, res) => {
   const user = await User.findById(req.user._id).select('-password');
@@ -97,6 +98,15 @@ router.put('/me', protect, asyncHandler(async (req, res) => {
   for (const field of allowedFields) {
     if (req.body[field] !== undefined) {
       updates[field] = req.body[field];
+    }
+  }
+
+  // If user updated their location city without explicit GPS coordinates, sync city coordinates
+  if (updates.location && updates.latitude === undefined && updates.longitude === undefined) {
+    const cityCoords = resolveUserCoordsSync({ location: updates.location });
+    if (cityCoords) {
+      updates.latitude = cityCoords.lat;
+      updates.longitude = cityCoords.lon;
     }
   }
 
@@ -819,21 +829,7 @@ router.get('/likes-received', protect, asyncHandler(async (req, res) => {
     const badges = analysis.badges;
     const whyText = analysis.whyText;
 
-    const realDist = getDistanceKm(currentUser.latitude, currentUser.longitude, u.latitude, u.longitude);
-    let distanceKm = realDist;
-    if (distanceKm === null || distanceKm === 0 || distanceKm > 200) {
-      const myLoc = String(currentUser.location || currentUser.birthCity || 'Delhi').toLowerCase().trim();
-      const uLoc = String(u.location || u.birthCity || 'Delhi').toLowerCase().trim();
-      const myCity = myLoc.split(',')[0].trim();
-      const uCity = uLoc.split(',')[0].trim();
-      if (myCity && uCity && (myCity.includes(uCity) || uCity.includes(myCity))) {
-        const seed = parseInt(String(u._id || '123456789012345678901234').substring(18, 24), 16) || 42;
-        distanceKm = (seed % 6) + 2;
-      } else {
-        const seed = parseInt(String(u._id || '123456789012345678901234').substring(18, 24), 16) || 42;
-        distanceKm = (seed % 14) + 6;
-      }
-    }
+    const distanceKm = computeUserDistanceKm(currentUser, u);
     const age = getAge(u.dob);
     const isSuperLike = superLikeSenderMap.has(u._id.toString());
     const superLikeComment = isSuperLike && typeof superLikeSenderMap.get(u._id.toString()) === 'string' ? superLikeSenderMap.get(u._id.toString()) : '';
@@ -1382,6 +1378,133 @@ router.get('/referral/info', protect, asyncHandler(async (req, res) => {
     bonusSuperLikes: user.bonusSuperLikes || 0,
     bonusLikes: user.bonusLikes || 0,
     hasAppliedReferral: Boolean(user.referredBy)
+  });
+}));
+
+/**
+ * POST /api/users/claim-campaign-reward
+ * Validates active admin campaign schedule (startDate/endDate) and grants instant reward once per user.
+ * Body: { source: 'poster' | 'banner', campaignId: string }
+ */
+router.post('/claim-campaign-reward', protect, asyncHandler(async (req, res) => {
+  const AppConfig = require('../models/AppConfig');
+  const { source = 'poster', campaignId } = req.body || {};
+
+  const config = await AppConfig.findOne({ key: 'global_config' }).lean();
+  if (!config) {
+    return res.status(404).json({ success: false, message: 'No active campaign configuration found.' });
+  }
+
+  let campaign = null;
+  let resolvedCampaignId = '';
+  if (source === 'poster') {
+    campaign = config.launchPromoModal;
+    resolvedCampaignId = campaign?.campaignId || `poster_${campaign?.imageUrl || campaign?.title || 'default'}`;
+  } else {
+    const banners = Array.isArray(config.marketingBanners) ? config.marketingBanners : [];
+    campaign = banners.find(b => b && b.id === campaignId);
+    resolvedCampaignId = campaign?.id || campaignId || '';
+  }
+
+  if (!campaign || campaign.active === false) {
+    return res.status(400).json({ success: false, message: 'This offer is no longer active.' });
+  }
+
+  // Validate startDate & endDate window
+  const now = new Date();
+  if (campaign.startDate) {
+    const start = new Date(campaign.startDate);
+    if (!isNaN(start.getTime()) && now < start) {
+      return res.status(400).json({ success: false, message: 'This offer has not started yet.' });
+    }
+  }
+  if (campaign.endDate) {
+    const end = new Date(campaign.endDate);
+    // Treat YYYY-MM-DD endDate as inclusive through 23:59:59 UTC
+    if (/^\d{4}-\d{2}-\d{2}$/.test(String(campaign.endDate).trim())) {
+      end.setUTCHours(23, 59, 59, 999);
+    }
+    if (!isNaN(end.getTime()) && now > end) {
+      return res.status(400).json({ success: false, message: 'This offer has expired.' });
+    }
+  }
+
+  if (campaign.offerType !== 'reward' || !campaign.rewardType) {
+    return res.status(400).json({ success: false, message: 'This campaign does not have a claimable reward.' });
+  }
+
+  const currentUser = await User.findById(req.user._id);
+  if (!currentUser) {
+    return res.status(404).json({ success: false, message: 'User not found.' });
+  }
+
+  const claimed = Array.isArray(currentUser.claimedCampaignIds) ? currentUser.claimedCampaignIds : [];
+  if (claimed.includes(resolvedCampaignId)) {
+    return res.status(200).json({
+      success: true,
+      alreadyClaimed: true,
+      message: 'You have already claimed this campaign reward!'
+    });
+  }
+
+  const amount = Math.max(1, Math.min(365, Number(campaign.rewardAmount) || 1));
+  let rewardLabel = '';
+
+  switch (campaign.rewardType) {
+    case 'free_super_likes':
+      currentUser.bonusSuperLikes = (currentUser.bonusSuperLikes || 0) + amount;
+      rewardLabel = `${amount} Free Super Aura${amount > 1 ? 's' : ''}`;
+      break;
+    case 'free_swipes':
+      currentUser.bonusLikes = (currentUser.bonusLikes || 0) + amount;
+      rewardLabel = `${amount} Bonus Swipes`;
+      break;
+    case 'free_miss_hearts':
+      currentUser.missHeartsQuestionsCount = Math.max(-50, (currentUser.missHeartsQuestionsCount || 0) - amount);
+      rewardLabel = `${amount} Free Miss Hearts Questions`;
+      break;
+    case 'free_filter_pass_24h': {
+      const base = (currentUser.filterPassExpiresAt && new Date(currentUser.filterPassExpiresAt) > now)
+        ? new Date(currentUser.filterPassExpiresAt)
+        : now;
+      currentUser.filterPassExpiresAt = new Date(base.getTime() + amount * 24 * 60 * 60 * 1000);
+      rewardLabel = `${amount}-Day Discover Filter Pass`;
+      break;
+    }
+    case 'free_boost_24h': {
+      const base = (currentUser.boostUntil && new Date(currentUser.boostUntil) > now)
+        ? new Date(currentUser.boostUntil)
+        : now;
+      currentUser.boostUntil = new Date(base.getTime() + amount * 24 * 60 * 60 * 1000);
+      rewardLabel = `${amount}-Day Profile Boost`;
+      break;
+    }
+    case 'free_premium_days': {
+      const base = (currentUser.subscriptionExpiresAt && new Date(currentUser.subscriptionExpiresAt) > now)
+        ? new Date(currentUser.subscriptionExpiresAt)
+        : now;
+      currentUser.isPremium = true;
+      if (!currentUser.tier || currentUser.tier === 'Free') {
+        currentUser.tier = 'Premium';
+      }
+      currentUser.planSelected = currentUser.planSelected || 'Campaign Reward · Premium';
+      currentUser.subscriptionExpiresAt = new Date(base.getTime() + amount * 24 * 60 * 60 * 1000);
+      rewardLabel = `${amount} Free Day${amount > 1 ? 's' : ''} of Aura Premium`;
+      break;
+    }
+    default:
+      return res.status(400).json({ success: false, message: 'Unsupported reward type.' });
+  }
+
+  currentUser.claimedCampaignIds = [...claimed, resolvedCampaignId];
+  await currentUser.save();
+
+  res.json({
+    success: true,
+    alreadyClaimed: false,
+    rewardGranted: rewardLabel,
+    message: `🎉 Reward Claimed! You unlocked ${rewardLabel}.`,
+    campaignId: resolvedCampaignId
   });
 }));
 

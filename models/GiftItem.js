@@ -88,18 +88,6 @@ const DEFAULT_GIFTS = [
     sortOrder: 2
   },
   {
-    title: 'Starlight Constellation',
-    subtitle: 'Written in the celestial heavens',
-    category: 'VIRTUAL',
-    priceInInr: 299,
-    solarRadianceBonus: 80,
-    boostDurationHours: 24,
-    iconUrl: 'https://images.unsplash.com/photo-1506703719100-a0f3a48c0f86?w=500&auto=format&fit=crop&q=80',
-    animationKey: 'constellation',
-    description: 'Links your two zodiac constellations in a dazzling animated astral projection.',
-    sortOrder: 3
-  },
-  {
     title: 'Solar Eclipse Ring',
     subtitle: 'Ultimate romantic celestial gesture',
     category: 'VIRTUAL',
@@ -109,7 +97,7 @@ const DEFAULT_GIFTS = [
     iconUrl: 'https://images.unsplash.com/photo-1605100804763-247f67b3557e?w=500&auto=format&fit=crop&q=80',
     animationKey: 'ring',
     description: 'A glowing cosmic ring that crowns the recipient’s chat profile with a permanent golden glow badge.',
-    sortOrder: 4
+    sortOrder: 3
   },
   {
     title: 'Artisan Chocolates & Macarons',

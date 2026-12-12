@@ -9,6 +9,11 @@ const messageSchema = new mongoose.Schema({
   readAt: { type: Date },
   isEdited: { type: Boolean, default: false },
   editedAt: { type: Date },
+  reactions: [{
+    userId: { type: mongoose.Schema.Types.ObjectId, ref: 'User', required: true },
+    emoji: { type: String, required: true, maxlength: 16 },
+    createdAt: { type: Date, default: Date.now }
+  }],
   deletedFor: [{ type: mongoose.Schema.Types.ObjectId, ref: 'User' }],
   createdAt: { type: Date, default: Date.now }
 });

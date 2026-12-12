@@ -74,8 +74,9 @@ const userSchema = new mongoose.Schema({
   subscriptionExpiresAt: { type: Date },
   nextBillingDate: { type: Date },
   subscription: { type: mongoose.Schema.Types.ObjectId, ref: 'Subscription' },
-  // À la carte micro-purchases
+  // À la carte micro-purchases & marketing campaign claims
   unlockedSynastryUserIds: [{ type: String }],
+  claimedCampaignIds: [{ type: String }],
   filterPassExpiresAt: { type: Date, default: null },
   dailyLikesCount: { type: Number, default: 0 },
   lastLikeResetDate: { type: Date, default: Date.now },

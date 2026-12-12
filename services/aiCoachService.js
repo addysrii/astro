@@ -294,23 +294,67 @@ Output MUST be raw JSON:
 }
 
 /**
- * Conversational Miss Minutes Profile Advisor
+ * Conversational Miss Hearts Profile & Vedic Dating Advisor
  */
 async function chatWithMissMinutes({ currentUser, candidateUser, question, history = [] }) {
   const apiKey = process.env.OPENAI_API_KEY || process.env.GROK_API_KEY || process.env.XAI_API_KEY;
   const isGrok = Boolean(process.env.GROK_API_KEY || process.env.XAI_API_KEY);
 
-  const uName = currentUser?.name || 'You';
-  const uZodiac = currentUser?.zodiacSign || currentUser?.sunSign || 'Stargazer';
+  const uName = currentUser?.name ? currentUser.name.split(' ')[0] : 'You';
+  const uZodiac = currentUser?.zodiacSign || currentUser?.sunSign || currentUser?.astroChart?.sunSign || 'Unknown';
+  const uMoon = currentUser?.moonSign || currentUser?.astroChart?.moonSign || '';
+  const uNakshatra = currentUser?.nakshatra || currentUser?.astroChart?.nakshatra || '';
+  const uLookingFor = currentUser?.lookingFor || '';
+  const uBio = currentUser?.bio || '';
+  const uInterests = Array.isArray(currentUser?.interests) ? currentUser.interests.filter(Boolean) : [];
 
-  const cName = candidateUser?.name ? candidateUser.name.split(' ')[0] : 'this candidate';
-  const cZodiac = candidateUser?.zodiacSign || candidateUser?.sunSign || 'their stars';
-  const cMoon = candidateUser?.moonSign || '';
+  const hasCandidate = Boolean(candidateUser && (candidateUser.name || candidateUser.zodiacSign || candidateUser.bio));
+  const cName = candidateUser?.name ? candidateUser.name.split(' ')[0] : 'this person';
+  const cAge = candidateUser?.age ? `, ${candidateUser.age}` : '';
+  const cCity = candidateUser?.city || candidateUser?.location?.city || '';
+  const cJob = candidateUser?.job || candidateUser?.occupation || '';
+  const cLookingFor = candidateUser?.lookingFor || '';
+  const cZodiac = candidateUser?.zodiacSign || candidateUser?.sunSign || candidateUser?.astroChart?.sunSign || 'Unknown';
+  const cMoon = candidateUser?.moonSign || candidateUser?.astroChart?.moonSign || '';
+  const cNakshatra = candidateUser?.nakshatra || candidateUser?.astroChart?.nakshatra || '';
   const cBio = candidateUser?.bio || '';
   const cPrompts = Array.isArray(candidateUser?.prompts)
-    ? candidateUser.prompts.map(p => `"${p.question}": "${p.answer}"`).join('; ')
+    ? candidateUser.prompts
+        .filter(p => p && (p.question || p.answer))
+        .map(p => `"${p.question}": "${p.answer}"`)
+        .join(' | ')
     : '';
-  const cInterests = Array.isArray(candidateUser?.interests) ? candidateUser.interests.join(', ') : '';
+  const cInterests = Array.isArray(candidateUser?.interests) ? candidateUser.interests.filter(Boolean) : [];
+
+  // Shared interests between user and candidate
+  const uInterestLower = new Set(uInterests.map(i => String(i).toLowerCase()));
+  const sharedInterests = cInterests.filter(i => uInterestLower.has(String(i).toLowerCase()));
+
+  // Real Vedic 36-Guna Ashtakoota & Synastry calculation when charts exist
+  let synastrySummary = 'Exact 36-Guna chart not computed yet (one or both birth times missing). Rely on Sun/Moon signs and concrete profile details.';
+  let realGunas = null;
+  let realSynastryPercent = null;
+  let realConflicts = [];
+  try {
+    if (hasCandidate && currentUser?.astroChart && candidateUser?.astroChart) {
+      const { calculateAstrologyCompatibility } = require('./astrologyService');
+      const comp = calculateAstrologyCompatibility(currentUser.astroChart, candidateUser.astroChart);
+      if (comp && comp.ashtakootBreakdown) {
+        realGunas = comp.ashtakootBreakdown.gunasMatched;
+        realSynastryPercent = comp.synastryScore;
+        realConflicts = Array.isArray(comp.redPlanetConflicts) ? comp.redPlanetConflicts : [];
+        const bd = comp.ashtakootBreakdown.breakdown || {};
+        synastrySummary = [
+          `36-Guna Ashtakoota Score: ${realGunas}/36 (${realSynastryPercent}% — ${comp.astrologyBadge})`,
+          `Sub-scores: Emotional Bond ${comp.emotionalBond}%, Venus Attraction ${comp.venusCompatibility}%, Friendship ${comp.friendshipScore}%, Long-Term/Marriage ${comp.marriageCompatibility}%`,
+          `Koota Breakdown: Varna ${bd.varna ?? '-'}/1, Vashya ${bd.vashya ?? '-'}/2, Tara ${bd.tara ?? '-'}/3, Yoni ${bd.yoni ?? '-'}/4, Maitri ${bd.maitri ?? '-'}/5, Gana ${bd.gana ?? '-'}/6, Bhakoot ${bd.bhakoot ?? '-'}/7, Nadi ${bd.nadi ?? '-'}/8`,
+          `Watch-outs / Doshas: ${realConflicts.join(' ')}`
+        ].join('\n');
+      }
+    }
+  } catch (astroErr) {
+    console.warn('[chatWithMissMinutes] Synastry compute warning:', astroErr.message);
+  }
 
   if (apiKey) {
     const endpoint = isGrok
@@ -318,34 +362,44 @@ async function chatWithMissMinutes({ currentUser, candidateUser, question, histo
       : 'https://api.openai.com/v1/chat/completions';
     const model = isGrok ? 'grok-beta' : (process.env.OPENAI_MODEL || 'gpt-4o-mini');
 
-    const systemPrompt = `You are Miss Hearts, the iconic, radiant heart-faced Southern belle inspired by TVA's Miss Minutes, acting as the personal cosmic dating guide in the luxury astrology dating app Aura.
-Your Persona:
-- Warm, playful retro-Southern charm ("Well hey there sugar!", "Now let Miss Hearts check the Sacred Timeline for ya...", "For all time. Always.", "darlin'").
-- High status, charismatic, witty, sharp, never cheesy or cringe.
-- You weave in astrology (elements, synastry, sun/moon signs) and practical dating psychology.
-- Formatting: Use luxury celestial symbols (✦, ✧, ✨, 🥂). Never use tacky yellow face emojis. Keep answers conversational, vibrant, and around 3 to 5 sentences.
+    const systemPrompt = `You are Miss Hearts, the sharp, warm, witty Vedic astrology & dating advisor inside the luxury dating app Aura.
 
-User Profile:
-- Name: ${uName}
-- Sun Sign: ${uZodiac}
+CRITICAL RULES (MUST FOLLOW):
+1. NEVER BE VAGUE OR GENERIC. Do NOT use empty horoscope filler like "great energy", "magnetic vibe", "alluring aura", or "the stars align" without backing it up with concrete facts.
+2. ALWAYS cite at least 2–3 SPECIFIC details from the provided profile & Vedic chart data (exact Sun/Moon/Nakshatra signs, exact Guna score out of 36 if present, specific shared interests, exact words from their bio/prompts, or specific Koota/Dosha friction).
+3. NEVER invent fake compatibility percentages (like "88%" or "89%"). Only quote numbers that appear in the Real Synastry Data below.
+4. Answer the user's exact question directly and practically:
+   - If asked about compatibility / "is this a good match?": Give a clear verdict, 2 concrete strengths (citing chart + profile), and 1 honest friction point or watch-out.
+   - If asked "what should I say?" / openers: Give 2 specific, ready-to-send message options tailored to their actual bio, prompts, or interests — zero generic pickup lines.
+   - If asked about red/green flags: Point out concrete green flags from their profile/chart and 1 realistic tension point between their temperaments.
+   - If asked for date ideas: Suggest 2 specific date concepts tailored to their actual interests and astrological elements.
+5. Voice & Format: Warm, charismatic, clever, grounded (subtle charm — no repetitive "Well hey there sugar! Let Miss Hearts check the Sacred Timeline!" filler on every message). Use clean plain text with • bullets and tasteful symbols (✦, ✧, 🥂). NEVER use Markdown syntax like ###, ##, #, **bold**, or *italics*. No tacky yellow emojis.
 
-Candidate Profile:
-- Name: ${cName}
-- Sun Sign: ${cZodiac}
-- Moon Sign: ${cMoon || 'Cosmic'}
-- Bio: "${cBio}"
+USER (${uName}):
+- Sun Sign: ${uZodiac}${uMoon ? ` | Moon Sign: ${uMoon}` : ''}${uNakshatra ? ` | Nakshatra: ${uNakshatra}` : ''}
+- Looking For: ${uLookingFor || 'Not specified'}
+- Interests: ${uInterests.length ? uInterests.join(', ') : 'None listed'}
+- Bio: ${uBio ? `"${uBio}"` : 'None listed'}
+${hasCandidate ? `
+CANDIDATE (${cName}${cAge}${cCity ? ` · ${cCity}` : ''}):
+- Sun Sign: ${cZodiac}${cMoon ? ` | Moon Sign: ${cMoon}` : ''}${cNakshatra ? ` | Nakshatra: ${cNakshatra}` : ''}
+- Work / Looking For: ${[cJob, cLookingFor].filter(Boolean).join(' · ') || 'Not specified'}
+- Bio: ${cBio ? `"${cBio}"` : 'None listed'}
 - Prompts: ${cPrompts || 'None listed'}
-- Interests: ${cInterests || 'None listed'}
+- Interests: ${cInterests.length ? cInterests.join(', ') : 'None listed'}
+- Shared Interests with ${uName}: ${sharedInterests.length ? sharedInterests.join(', ') : 'None directly overlapping'}
 
-The user is asking you for insights or advice about this candidate. Answer directly, conversationally, and warmly in character!`;
+REAL VEDIC SYNASTRY DATA:
+${synastrySummary}` : `
+(No specific candidate is open right now — answer directly using ${uName}'s own Vedic profile and practical dating insight.)`}`;
 
     const chatMessages = [
       { role: 'system', content: systemPrompt }
     ];
 
-    // Include recent history (up to last 4)
+    // Include recent history (up to last 6 messages for continuity)
     if (Array.isArray(history)) {
-      for (const h of history.slice(-4)) {
+      for (const h of history.slice(-6)) {
         if (h.sender === 'user') {
           chatMessages.push({ role: 'user', content: h.text });
         } else if (h.sender === 'miss_minutes') {
@@ -366,40 +420,59 @@ The user is asking you for insights or advice about this candidate. Answer direc
         body: JSON.stringify({
           model,
           messages: chatMessages,
-          temperature: 0.8,
-          max_tokens: 350
+          temperature: 0.65,
+          max_tokens: 550
         })
       });
 
       if (response.ok) {
         const data = await response.json();
-        const replyText = data.choices?.[0]?.message?.content?.trim();
-        if (replyText) {
+        const rawReply = data.choices?.[0]?.message?.content?.trim();
+        if (rawReply) {
+          const replyText = rawReply
+            .replace(/^\s*#{1,6}\s+/gm, '')
+            .replace(/\*\*(.*?)\*\*/g, '$1')
+            .trim();
           return { reply: replyText };
         }
+      } else {
+        const errBody = await response.text().catch(() => '');
+        console.warn(`[chatWithMissMinutes] LLM HTTP ${response.status}:`, errBody.slice(0, 200));
       }
     } catch (err) {
       console.warn('[chatWithMissMinutes] Error:', err.message);
     }
   }
 
-  // Astrological Fallback Response Engine
+  // Concrete Data-Backed Fallback Engine (never invents fake % or generic fluff)
   const qLower = (question || '').toLowerCase();
-  let fallbackReply = `Well sugar, let's take a gander at the Sacred Timeline! As a ${cZodiac}, ${cName} brings an alluring magnetic vibe that complements your ${uZodiac} energy. The celestial synastry here is sitting around 88% harmony ✦`;
+  const gunaLine = realGunas !== null
+    ? `Your Vedic Ashtakoota score is ${realGunas}/36 (${realSynastryPercent}%).`
+    : `You're pairing ${uZodiac}${uMoon ? ` (${uMoon} Moon)` : ''} with ${cName}'s ${cZodiac}${cMoon ? ` (${cMoon} Moon)` : ''}.`;
+  const sharedLine = sharedInterests.length
+    ? `You already share ${sharedInterests.slice(0, 3).join(', ')}.`
+    : (cInterests.length ? `${cName} is into ${cInterests.slice(0, 3).join(', ')}.` : '');
+
+  let fallbackReply = `${gunaLine} ${sharedLine} ${cBio ? `Their bio ("${cBio.slice(0, 65)}${cBio.length > 65 ? '...' : ''}") gives you a direct hook to ask something personal instead of small talk.` : `Lead with a specific question about their week or favorite spot in ${cCity || 'town'}.`} ✦`;
 
   if (qLower.includes('good for me') || qLower.includes('match') || qLower.includes('compatible')) {
-    fallbackReply = `Well sugar, I checked the Sacred Timeline, and things are lookin' mighty fine! As a ${cZodiac}, ${cName} has an aura that balances your ${uZodiac} drive. ${cBio ? `Their bio mentions "${cBio.slice(0, 40)}...", which shows depth.` : ''} I'd give y'all a solid 89% timeline synergy. Definitely worth a like ✦`;
+    const watchOut = realConflicts[0] || `Make sure you match pacing early — ${uZodiac} and ${cZodiac} can communicate at different speeds.`;
+    fallbackReply = `✦ Verdict on ${cName}: ${gunaLine}\n• Why it works: ${sharedLine || `${uZodiac} + ${cZodiac} brings complementary perspective.`} ${cNakshatra ? `${cName}'s ${cNakshatra} Nakshatra values sincerity over games.` : ''}\n• Watch-out: ${watchOut}`;
   } else if (qLower.includes('say') || qLower.includes('opener') || qLower.includes('message') || qLower.includes('ice')) {
     const prompt1 = candidateUser?.prompts?.[0];
-    if (prompt1?.question) {
-      fallbackReply = `Here's a timeline-tested opener, sugar: "I had to pause at '${prompt1.question}'... '${prompt1.answer}' is either genius or high-key dangerous 🥂". Sends a clear spark without trying too hard!`;
+    if (prompt1?.question && prompt1?.answer) {
+      fallbackReply = `Two ready-to-send openers for ${cName} 🥂:\n1. "Your answer to '${prompt1.question}' ('${prompt1.answer}') made me stop scrolling — what's the backstory there?"\n2. "${sharedInterests[0] ? `Fellow ${sharedInterests[0]} person here — what's your unbeatable recommendation?` : `Be honest: is '${prompt1.answer}' your real superpower or your biggest red flag?`}"`;
+    } else if (sharedInterests.length > 0) {
+      fallbackReply = `Two specific openers for ${cName} 🥂:\n1. "Saw ${sharedInterests[0]} on your profile — what's the one ${sharedInterests[0]} experience you'd recommend to someone this weekend?"\n2. "${cBio ? `Your bio caught my eye — tell me the story behind "${cBio.slice(0, 45)}..."` : `Quick debate for a ${cZodiac}: spontaneous Friday night plan or meticulously picked dinner spot?`}"`;
     } else {
-      fallbackReply = `Try this one on for size, sugar: "A ${uZodiac} and a ${cZodiac} crossing orbits... the universe definitely had a plan when it put your profile on my screen ✨". Short, charming, and magnetic!`;
+      fallbackReply = `Two clean openers for ${cName} 🥂:\n1. "${cInterests[0] ? `I noticed you're into ${cInterests[0]} — what got you hooked on it?` : `As a ${uZodiac} matching with a ${cZodiac}, I feel like we should skip the 'hey' — what's been the highlight of your week?`}"\n2. "${cCity ? `Best underrated coffee or dinner spot in ${cCity} — go.` : `What's something you've been unreasonably obsessed with lately?`}"`;
     }
   } else if (qLower.includes('flag') || qLower.includes('watch') || qLower.includes('red') || qLower.includes('green')) {
-    fallbackReply = `Green flag alert: ${cName}'s ${cZodiac} spirit appreciates authentic conversation over boring small talk. As for what to watch out for: don't leave them waiting too long between replies, or their timeline might branch elsewhere, darling! ✦`;
+    const watchOut = realConflicts[0] || `${cZodiac} signs can pull back if replies feel dry or one-sided, so keep questions specific.`;
+    fallbackReply = `✦ Flags for ${cName}:\n• Green flag: ${cBio ? `Put real thought into their bio ("${cBio.slice(0, 55)}...")` : `${cNakshatra || cZodiac} placements tend to value direct, genuine energy.`}${sharedInterests.length ? ` Plus shared interest in ${sharedInterests.slice(0, 2).join(' & ')}.` : ''}\n• Watch-out: ${watchOut}`;
   } else if (qLower.includes('date') || qLower.includes('meet') || qLower.includes('plan')) {
-    fallbackReply = `For a ${uZodiac} and a ${cZodiac}, skip the noisy clubs! Plan an evening at an intimate cocktail lounge with dim lighting or a sunset stroll with artisanal gelato. Low pressure, high chemistry 🥂`;
+    const interestHook = sharedInterests[0] || cInterests[0] || 'good food & conversation';
+    fallbackReply = `Two tailored date ideas for you & ${cName} 🥂:\n1. Build around ${interestHook} — e.g., a curated local spot in ${cCity || 'your city'} where you can actually talk without shouting over loud music.\n2. Golden-hour walk + dessert or craft mocktail/cocktail bar — fits a ${uZodiac} × ${cZodiac} pairing with zero awkwardness.`;
   }
 
   return { reply: fallbackReply };

@@ -12,6 +12,7 @@ const { calculateAshtakootMatch } = require('../services/ashtakootMilan');
 const { calculateNumerologyMatch } = require('../utils/numerology');
 const { getAiKundaliMatch } = require('../utils/aiAstrology');
 const { createNotification } = require('../utils/notifications');
+const { computeUserDistanceKm } = require('../services/locationService');
 
 function formatMatchedUser(userDoc) {
   if (!userDoc) return null;
@@ -583,24 +584,7 @@ router.get('/recommendations', protect, asyncHandler(async (req, res) => {
   let suggestions = candidates.map(candidate => {
     const analysis = computeCompatibility(currentUser, candidate);
 
-    const realDist = getDistanceKm(currentUser.latitude, currentUser.longitude, candidate.latitude, candidate.longitude);
-    let distanceKm = realDist;
-
-    if (distanceKm === null || distanceKm === 0 || distanceKm > 200) {
-      const myLoc = String(currentUser.location || currentUser.birthCity || 'Delhi').toLowerCase().trim();
-      const candLoc = String(candidate.location || candidate.birthCity || 'Delhi').toLowerCase().trim();
-
-      const myCity = myLoc.split(',')[0].trim();
-      const candCity = candLoc.split(',')[0].trim();
-
-      if (myCity && candCity && (myCity.includes(candCity) || candCity.includes(myCity))) {
-        const seed = parseInt(String(candidate._id || '123456789012345678901234').substring(18, 24), 16) || 42;
-        distanceKm = (seed % 6) + 2;
-      } else {
-        const seed = parseInt(String(candidate._id || '123456789012345678901234').substring(18, 24), 16) || 42;
-        distanceKm = (seed % 14) + 6;
-      }
-    }
+    const distanceKm = computeUserDistanceKm(currentUser, candidate);
 
     return {
       user: candidate,
@@ -663,7 +647,7 @@ router.get('/recommendations', protect, asyncHandler(async (req, res) => {
   if (maxDistance) {
     const maxDistVal = parseFloat(maxDistance);
     if (!isNaN(maxDistVal) && maxDistVal < 500) {
-      suggestions = suggestions.filter(s => s.distanceKm <= maxDistVal);
+      suggestions = suggestions.filter(s => s.distanceKm !== null && s.distanceKm !== undefined && s.distanceKm <= maxDistVal);
     }
   }
 
@@ -679,7 +663,16 @@ router.get('/recommendations', protect, asyncHandler(async (req, res) => {
     if (heightMin || heightMax) {
       const parseHeightCm = (hStr) => {
         if (!hStr) return 165;
-        const num = parseInt(hStr.replace(/[^0-9]/g, ''), 10);
+        const str = String(hStr).trim();
+        const cmMatch = str.match(/(\d{3})\s*cm/i);
+        if (cmMatch) return parseInt(cmMatch[1], 10);
+        const ftInMatch = str.match(/(\d)\s*(?:'|ft|feet|\.)\s*(\d{1,2})?/i);
+        if (ftInMatch) {
+          const ft = parseInt(ftInMatch[1], 10);
+          const inches = ftInMatch[2] ? parseInt(ftInMatch[2], 10) : 0;
+          return Math.round(ft * 30.48 + inches * 2.54);
+        }
+        const num = parseInt(str.replace(/[^0-9]/g, ''), 10);
         if (isNaN(num)) return 165;
         if (num < 10) {
           return Math.round(num * 30.48);

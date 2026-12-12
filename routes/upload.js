@@ -85,8 +85,10 @@ function inspectFileMagicBytes(buffer) {
                 buffer.slice(8, 12).toString('ascii') === 'WAVE';
   // OGG: 'OggS'
   const isOgg = buffer.slice(0, 4).toString('ascii') === 'OggS';
+  // CAF (iOS Core Audio Format): 'caff'
+  const isCaf = buffer.slice(0, 4).toString('ascii') === 'caff';
 
-  const isSafeMedia = isJpeg || isPng || isGif || isWebp || isMp4OrMov || isMp3 || isWav || isOgg;
+  const isSafeMedia = isJpeg || isPng || isGif || isWebp || isMp4OrMov || isMp3 || isWav || isOgg || isCaf;
 
   if (!isSafeMedia) {
     return { valid: false, reason: 'File contents do not match any recognized safe media signature' };
@@ -100,8 +102,8 @@ function inspectFileMagicBytes(buffer) {
 // ─────────────────────────────────────────────────────────────────────────────
 const storage = multer.memoryStorage();
 
-const safeMimeRegex = /^(image\/(jpeg|jpg|png|webp|gif)|video\/(mp4|quicktime|webm|3gpp)|audio\/(mpeg|wav|ogg|mp4|m4a))$/i;
-const safeExtRegex = /\.(jpe?g|png|webp|gif|mp4|mov|webm|3gp|m4v|mp3|wav|ogg|m4a)$/i;
+const safeMimeRegex = /^(image\/(jpeg|jpg|png|webp|gif)|video\/(mp4|quicktime|webm|3gpp)|audio\/(mpeg|wav|ogg|mp4|m4a|x-m4a|aac|x-caf))$/i;
+const safeExtRegex = /\.(jpe?g|png|webp|gif|mp4|mov|webm|3gp|m4v|mp3|wav|ogg|m4a|aac|caf)$/i;
 
 const fileFilter = (req, file, cb) => {
   const hasSafeMime = safeMimeRegex.test(file.mimetype || '');
@@ -157,13 +159,17 @@ router.post('/media', protect, uploadLimiter, mediaUpload.single('file'), asyncH
                   /\.(mp4|mov|webm|3gp|m4v)$/i.test(req.file.originalname || '');
   const isAudio = (req.file.mimetype || '').startsWith('audio/') ||
                   req.query.type === 'audio' ||
-                  /\.(mp3|wav|ogg|m4a)$/i.test(req.file.originalname || '');
+                  /\.(mp3|wav|ogg|m4a|aac|caf)$/i.test(req.file.originalname || '');
   const isGif   = req.file.mimetype === 'image/gif' ||
                   /\.gif$/i.test(req.file.originalname || '');
 
+  const audioExtMatch = (req.file.originalname || '').match(/\.(mp3|wav|ogg|m4a|aac|caf)$/i);
+  const audioFormat = audioExtMatch ? audioExtMatch[1].toLowerCase() : 'm4a';
+
   const uploadOptions = {
     folder,
-    resource_type: (isVideo || isAudio) ? 'video' : 'image',
+    resource_type: isVideo ? 'video' : (isAudio ? 'raw' : 'image'),
+    ...(isAudio && { format: audioFormat }),
     ...(isVideo && {
       eager: [
         { width: 1280, height: 720, crop: 'limit', quality: 'auto', fetch_format: 'mp4' }
