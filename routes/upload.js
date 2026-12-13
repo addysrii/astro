@@ -17,6 +17,7 @@ const Story = require('../models/Story');
 const ALLOWED_FOLDERS = [
   'aura-app/media',
   'aura-app/profile-photos',
+  'aura-app/profile-videos',
   'aura-app/chat',
   'aura-app/stories',
   'aura-app/voice-notes'
@@ -102,8 +103,8 @@ function inspectFileMagicBytes(buffer) {
 // ─────────────────────────────────────────────────────────────────────────────
 const storage = multer.memoryStorage();
 
-const safeMimeRegex = /^(image\/(jpeg|jpg|png|webp|gif)|video\/(mp4|quicktime|webm|3gpp)|audio\/(mpeg|wav|ogg|mp4|m4a|x-m4a|aac|x-caf))$/i;
-const safeExtRegex = /\.(jpe?g|png|webp|gif|mp4|mov|webm|3gp|m4v|mp3|wav|ogg|m4a|aac|caf)$/i;
+const safeMimeRegex = /^(image\/(jpeg|jpg|png|webp|gif|heic|heif|avif)|video\/(mp4|quicktime|webm|3gpp)|audio\/(mpeg|wav|ogg|mp4|m4a|x-m4a|aac|x-caf))$/i;
+const safeExtRegex = /\.(jpe?g|png|webp|gif|heic|heif|avif|mp4|mov|webm|3gp|m4v|mp3|wav|ogg|m4a|aac|caf)$/i;
 
 const fileFilter = (req, file, cb) => {
   const hasSafeMime = safeMimeRegex.test(file.mimetype || '');
