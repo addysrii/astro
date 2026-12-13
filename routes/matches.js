@@ -424,7 +424,7 @@ router.get('/recommendations', protect, asyncHandler(async (req, res) => {
   // Parallelize initial MongoDB lookups to minimize round-trip Atlas network latency
   const [currentUser, blockedMe, existingMatches] = await Promise.all([
     User.findById(req.user._id)
-      .select('gender interestedIn sexualOrientation likes passes blockedUsers isPaused latitude longitude location birthCity zodiacSign moonSign dob name relationshipIntent relationshipGoals lookingFor interests smoke drink workout languages vedicChart mulank bhagyank tier planSelected isPremium')
+      .select('gender interestedIn sexualOrientation likes passes blockedUsers isPaused latitude longitude location birthCity zodiacSign moonSign dob name relationshipIntent relationshipGoals lookingFor interests smoke drink workout languages vedicChart mulank bhagyank tier planSelected isPremium subscriptionExpiresAt filterPassExpiresAt')
       .lean(),
     User.find({ blockedUsers: req.user._id }).select('_id').lean(),
     Match.find({ users: req.user._id }).select('users').lean()
@@ -662,8 +662,9 @@ router.get('/recommendations', protect, asyncHandler(async (req, res) => {
   if (userHasAdvancedFilters) {
     if (heightMin || heightMax) {
       const parseHeightCm = (hStr) => {
-        if (!hStr) return 165;
+        if (!hStr) return null;
         const str = String(hStr).trim();
+        if (!str) return null;
         const cmMatch = str.match(/(\d{3})\s*cm/i);
         if (cmMatch) return parseInt(cmMatch[1], 10);
         const ftInMatch = str.match(/(\d)\s*(?:'|ft|feet|\.)\s*(\d{1,2})?/i);
@@ -673,7 +674,7 @@ router.get('/recommendations', protect, asyncHandler(async (req, res) => {
           return Math.round(ft * 30.48 + inches * 2.54);
         }
         const num = parseInt(str.replace(/[^0-9]/g, ''), 10);
-        if (isNaN(num)) return 165;
+        if (isNaN(num)) return null;
         if (num < 10) {
           return Math.round(num * 30.48);
         }
@@ -683,7 +684,7 @@ router.get('/recommendations', protect, asyncHandler(async (req, res) => {
       const maxH = heightMax ? parseInt(heightMax, 10) : 250;
       suggestions = suggestions.filter(s => {
         const candidateH = parseHeightCm(s.user.height);
-        return candidateH >= minH && candidateH <= maxH;
+        return candidateH !== null && candidateH >= minH && candidateH <= maxH;
       });
     }
 
@@ -700,11 +701,14 @@ router.get('/recommendations', protect, asyncHandler(async (req, res) => {
 
     const signFilter = sign || zodiacSign;
     if (signFilter) {
-      const targetSigns = signFilter.split(',').map(s => s.trim().toLowerCase());
+      const targetSigns = signFilter.split(',').map(s => s.trim().toLowerCase()).filter(Boolean);
       suggestions = suggestions.filter(s => {
-        const cSunSign = (s.user.zodiacSign || s.user.vedicChart?.suryaRashi || (s.user.dob ? resolveUserZodiac(s.user) : '') || '').toLowerCase();
-        const cMoonSign = (s.user.moonSign || s.user.vedicChart?.chandraRashi || '').toLowerCase();
-        return targetSigns.some(ts => cSunSign.includes(ts) || cMoonSign.includes(ts) || ts.includes(cSunSign) || ts.includes(cMoonSign));
+        const cSunSign = (s.user.zodiacSign || s.user.vedicChart?.suryaRashi || (s.user.dob ? resolveUserZodiac(s.user) : '') || '').trim().toLowerCase();
+        const cMoonSign = (s.user.moonSign || s.user.vedicChart?.chandraRashi || '').trim().toLowerCase();
+        return targetSigns.some(ts =>
+          (cSunSign && (cSunSign.includes(ts) || ts.includes(cSunSign))) ||
+          (cMoonSign && (cMoonSign.includes(ts) || ts.includes(cMoonSign)))
+        );
       });
     }
 
