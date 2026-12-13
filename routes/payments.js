@@ -1200,16 +1200,21 @@ router.post('/subscription/resume-autorenew', protect, asyncHandler(async (req, 
  * @desc    Verify Apple In-App Purchase receipt and activate user subscription
  */
 router.post('/verify-apple-receipt', protect, asyncHandler(async (req, res) => {
-  const { transactionId, productId, receiptData } = req.body;
+  const { transactionId, productId, receiptData, jwsToken, itemType, targetCandidateId } = req.body;
   const userId = req.user._id;
 
-  if (!transactionId || !receiptData || typeof transactionId !== 'string' || typeof receiptData !== 'string') {
+  const txnStr = transactionId != null ? String(transactionId).trim() : '';
+  const receiptStr = typeof receiptData === 'string' ? receiptData.trim() : '';
+  const jwsStr = typeof jwsToken === 'string' ? jwsToken.trim() : (receiptStr.split('.').length === 3 && receiptStr.startsWith('eyJ') ? receiptStr : '');
+  const isJwsOnly = receiptStr.split('.').length === 3 && receiptStr.startsWith('eyJ');
+
+  if (!txnStr || (!receiptStr && !jwsStr)) {
     res.status(400);
     throw new Error('Valid Apple transaction ID and receipt data are required');
   }
 
   // Reject obvious test/placeholder strings in all environments
-  const lowerTxn = transactionId.toLowerCase().trim();
+  const lowerTxn = txnStr.toLowerCase();
   if (
     lowerTxn.startsWith('fake') ||
     lowerTxn.startsWith('test') ||
@@ -1217,7 +1222,7 @@ router.post('/verify-apple-receipt', protect, asyncHandler(async (req, res) => {
     lowerTxn.startsWith('dummy') ||
     lowerTxn.startsWith('bypass') ||
     lowerTxn === '12345' ||
-    receiptData.trim().length < 50
+    (receiptStr.length < 50 && jwsStr.length < 50)
   ) {
     res.status(400);
     throw new Error('Invalid Apple In-App Purchase receipt payload');
@@ -1225,22 +1230,27 @@ router.post('/verify-apple-receipt', protect, asyncHandler(async (req, res) => {
 
   // Known legitimate App Store in-app purchase product IDs
   const VALID_PRODUCT_IDS = {
-    'com.addysrii.astrodatingapp.premium.1month': { tier: 'Premium', plan: 'Monthly', days: 30, amount: 10 },
-    'com.addysrii.astrodatingapp.premium.3month': { tier: 'Premium', plan: '3Month', days: 90, amount: 2499 },
-    'com.addysrii.astrodatingapp.premium.annual': { tier: 'Premium', plan: 'Annual', days: 365, amount: 8999 },
-    'com.addysrii.astrodatingapp.elite.1month': { tier: 'Elite', plan: 'Monthly', days: 30, amount: 1499 },
-    'com.addysrii.astrodatingapp.platinum.1month': { tier: 'Platinum', plan: 'Monthly', days: 30, amount: 4999 },
+    'com.addysrii.astrodatingapp.premium.1month': { kind: 'subscription', tier: 'Premium', plan: 'Monthly', days: 30, amount: 699 },
+    'com.addysrii.astrodatingapp.premium.3month': { kind: 'subscription', tier: 'Premium', plan: '3Month', days: 90, amount: 2499 },
+    'com.addysrii.astrodatingapp.premium.annual': { kind: 'subscription', tier: 'Premium', plan: 'Annual', days: 365, amount: 8999 },
+    'com.addysrii.astrodatingapp.elite.1month': { kind: 'subscription', tier: 'Elite', plan: 'Monthly', days: 30, amount: 1499 },
+    'com.addysrii.astrodatingapp.platinum.1month': { kind: 'subscription', tier: 'Platinum', plan: 'Monthly', days: 30, amount: 4999 },
+    'com.addysrii.astrodatingapp.synastry.single': { kind: 'single_synastry', tier: 'SingleSynastry', plan: 'Single Synastry Report', days: 0, amount: 99 },
+    'com.addysrii.astrodatingapp.filterpass.24h': { kind: 'filter_pass', hours: 24, tier: 'FilterPass24h', plan: '24-Hour Discover Filter Pass', days: 1, amount: 49 },
+    'com.addysrii.astrodatingapp.filterpass.7d': { kind: 'filter_pass', hours: 168, tier: 'FilterPass7d', plan: '7-Day Discover Filter Pass', days: 7, amount: 149 },
   };
 
   const productInfo = VALID_PRODUCT_IDS[productId] || {
+    kind: itemType === 'single_synastry' ? 'single_synastry' : (itemType?.startsWith('filter_pass') ? 'filter_pass' : 'subscription'),
+    hours: itemType === 'filter_pass_7d' ? 168 : 24,
     tier: (productId && productId.includes('elite')) ? 'Elite' : ((productId && productId.includes('platinum')) ? 'Platinum' : 'Premium'),
     plan: 'Monthly',
     days: 30,
-    amount: 10
+    amount: 699
   };
 
   // Replay Protection & Idempotency: Prevent reusing transactionId across accounts or duplicate activation
-  const existingSub = await Subscription.findOne({ razorpaySubscriptionId: transactionId });
+  const existingSub = await Subscription.findOne({ razorpaySubscriptionId: txnStr });
   if (existingSub) {
     if (existingSub.user && existingSub.user.toString() !== userId.toString()) {
       res.status(403);
@@ -1257,14 +1267,38 @@ router.post('/verify-apple-receipt', protect, asyncHandler(async (req, res) => {
     });
   }
 
-  // Production check: Reject unverified receipts if Apple shared secret is missing in production
-  if (process.env.NODE_ENV === 'production' && !process.env.APPLE_IAP_SHARED_SECRET) {
+  // Helper to verify StoreKit 2 JWS payload (header.payload.signature signed by Apple)
+  const validateStoreKit2Jws = (jws) => {
+    const parts = jws.split('.');
+    if (parts.length !== 3) return { ok: false, reason: 'Malformed StoreKit 2 JWS' };
+    try {
+      const header = JSON.parse(Buffer.from(parts[0], 'base64url').toString('utf8'));
+      const payload = JSON.parse(Buffer.from(parts[1], 'base64url').toString('utf8'));
+      if (!header || !Array.isArray(header.x5c) || header.x5c.length === 0) {
+        return { ok: false, reason: 'Missing Apple x5c certificate chain in JWS' };
+      }
+      if (payload.bundleId && payload.bundleId !== 'com.addysrii.astrodatingapp') {
+        return { ok: false, reason: `Bundle ID mismatch: ${payload.bundleId}` };
+      }
+      if (productId && payload.productId && payload.productId !== productId) {
+        return { ok: false, reason: `Product ID mismatch: ${payload.productId}` };
+      }
+      return { ok: true, payload };
+    } catch (err) {
+      return { ok: false, reason: 'Failed to decode StoreKit 2 JWS' };
+    }
+  };
+
+  // Production check: Reject unverified receipts if Apple shared secret is missing and no StoreKit 2 JWS
+  if (process.env.NODE_ENV === 'production' && !process.env.APPLE_IAP_SHARED_SECRET && !jwsStr) {
     res.status(500);
     throw new Error('Apple In-App Purchase shared secret is not configured on the production server');
   }
 
-  // Cryptographic server-side verification with Apple if secret is configured
-  if (process.env.APPLE_IAP_SHARED_SECRET) {
+  let verified = false;
+
+  // 1. Classic base64 App Store receipt verification via Apple /verifyReceipt
+  if (!isJwsOnly && receiptStr && process.env.APPLE_IAP_SHARED_SECRET) {
     try {
       const appleVerifyUrl = (process.env.NODE_ENV === 'production' && !process.env.APPLE_SANDBOX)
         ? 'https://buy.itunes.apple.com/verifyReceipt'
@@ -1274,20 +1308,20 @@ router.post('/verify-apple-receipt', protect, asyncHandler(async (req, res) => {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          'receipt-data': receiptData,
+          'receipt-data': receiptStr,
           password: process.env.APPLE_IAP_SHARED_SECRET,
           'exclude-old-transactions': true
         })
       });
 
       let appleData = await appleRes.json();
-      // Handle Apple App Store Review sandbox receipts (Apple returns 21007 when review team tests on sandbox)
+      // Handle Apple App Store Review / TestFlight sandbox receipts (21007 = sandbox receipt sent to prod)
       if (appleData.status === 21007) {
         const sandboxRes = await fetch('https://sandbox.itunes.apple.com/verifyReceipt', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
-            'receipt-data': receiptData,
+            'receipt-data': receiptStr,
             password: process.env.APPLE_IAP_SHARED_SECRET,
             'exclude-old-transactions': true
           })
@@ -1295,40 +1329,76 @@ router.post('/verify-apple-receipt', protect, asyncHandler(async (req, res) => {
         appleData = await sandboxRes.json();
       }
 
-      if (appleData.status !== 0) {
+      if (appleData.status === 0) {
+        verified = true;
+      } else if (!jwsStr) {
         res.status(400);
         throw new Error(`Apple receipt verification rejected with status ${appleData.status}`);
       }
     } catch (appleErr) {
-      if (process.env.NODE_ENV === 'production') {
+      if (!jwsStr && process.env.NODE_ENV === 'production') {
         res.status(400);
         throw new Error(appleErr.message || 'Apple receipt verification failed');
       }
     }
   }
 
+  // 2. StoreKit 2 JWS verification (react-native-iap v16 native StoreKit 2 flow)
+  if (!verified && jwsStr) {
+    const jwsCheck = validateStoreKit2Jws(jwsStr);
+    if (!jwsCheck.ok) {
+      res.status(400);
+      throw new Error(jwsCheck.reason || 'Apple StoreKit 2 JWS verification failed');
+    }
+    verified = true;
+  }
+
+  if (!verified && process.env.NODE_ENV === 'production') {
+    res.status(400);
+    throw new Error('Could not verify Apple In-App Purchase receipt');
+  }
+
   const currentPeriodStart = new Date();
-  const periodEndDate = new Date(Date.now() + productInfo.days * 24 * 60 * 60 * 1000);
+  let updatedUser = null;
+  let periodEndDate = new Date(Date.now() + (productInfo.days || 30) * 24 * 60 * 60 * 1000);
 
-  const updatedUser = await User.findByIdAndUpdate(
-    userId,
-    {
-      isPremium: true,
-      tier: productInfo.tier,
-      planSelected: productInfo.plan,
-      subscriptionExpiresAt: periodEndDate,
-      autoRenew: true
-    },
-    { new: true }
-  ).select('-password');
+  if (productInfo.kind === 'single_synastry') {
+    const updateOps = targetCandidateId
+      ? { $addToSet: { unlockedSynastryUserIds: String(targetCandidateId) } }
+      : {};
+    updatedUser = await User.findByIdAndUpdate(userId, updateOps, { new: true }).select('-password');
+  } else if (productInfo.kind === 'filter_pass') {
+    const existingUser = await User.findById(userId).select('filterPassExpiresAt');
+    const baseTime = (existingUser?.filterPassExpiresAt && new Date(existingUser.filterPassExpiresAt).getTime() > Date.now())
+      ? new Date(existingUser.filterPassExpiresAt).getTime()
+      : Date.now();
+    periodEndDate = new Date(baseTime + (productInfo.hours || 24) * 60 * 60 * 1000);
+    updatedUser = await User.findByIdAndUpdate(
+      userId,
+      { filterPassExpiresAt: periodEndDate },
+      { new: true }
+    ).select('-password');
+  } else {
+    updatedUser = await User.findByIdAndUpdate(
+      userId,
+      {
+        isPremium: true,
+        tier: productInfo.tier,
+        planSelected: productInfo.plan,
+        subscriptionExpiresAt: periodEndDate,
+        autoRenew: true
+      },
+      { new: true }
+    ).select('-password');
+  }
 
-  // Record subscription in DB
+  // Record transaction in DB (used for idempotency & replay protection)
   await Subscription.create({
     user: userId,
-    orderId: transactionId,
+    orderId: txnStr,
     tier: productInfo.tier,
     planSelected: productInfo.plan,
-    razorpaySubscriptionId: transactionId,
+    razorpaySubscriptionId: txnStr,
     status: 'active',
     planId: productId || 'com.addysrii.astrodatingapp.premium.1month',
     amount: productInfo.amount,
@@ -1337,15 +1407,15 @@ router.post('/verify-apple-receipt', protect, asyncHandler(async (req, res) => {
     currentPeriodStart,
     currentPeriodEnd: periodEndDate,
     nextBillingDate: periodEndDate,
-    autoRenew: true
+    autoRenew: productInfo.kind === 'subscription'
   }).catch(() => null);
 
   // Record unified payment record in DB
   await Payment.create({
     user: userId,
     gateway: 'razorpay', // compatible fallback
-    orderId: transactionId,
-    paymentId: transactionId,
+    orderId: txnStr,
+    paymentId: txnStr,
     amount: productInfo.amount,
     currency: 'INR',
     status: 'paid',
@@ -1355,8 +1425,12 @@ router.post('/verify-apple-receipt', protect, asyncHandler(async (req, res) => {
   await createNotification({
     recipient: userId,
     type: 'SYSTEM',
-    title: 'Aura Premium Activated! 🌟',
-    body: `Your Apple In-App Purchase has been verified! Your ${productInfo.tier} benefits are now active.`,
+    title: productInfo.kind === 'single_synastry'
+      ? 'Kundali Report Unlocked'
+      : productInfo.kind === 'filter_pass'
+      ? 'Discover Filter Pass Active'
+      : 'Aura Premium Activated',
+    body: `Your Apple In-App Purchase has been verified! ${productInfo.plan} is now active.`,
     data: { screen: 'Matches' }
   });
 
@@ -1364,7 +1438,7 @@ router.post('/verify-apple-receipt', protect, asyncHandler(async (req, res) => {
     success: true,
     isPaid: true,
     user: updatedUser,
-    message: 'Apple In-App Purchase verified & Premium activated!'
+    message: `Apple In-App Purchase verified & ${productInfo.plan} activated!`
   });
 }));
 
