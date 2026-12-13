@@ -701,15 +701,50 @@ router.get('/recommendations', protect, asyncHandler(async (req, res) => {
 
     const signFilter = sign || zodiacSign;
     if (signFilter) {
-      const targetSigns = signFilter.split(',').map(s => s.trim().toLowerCase()).filter(Boolean);
-      suggestions = suggestions.filter(s => {
-        const cSunSign = (s.user.zodiacSign || s.user.vedicChart?.suryaRashi || (s.user.dob ? resolveUserZodiac(s.user) : '') || '').trim().toLowerCase();
-        const cMoonSign = (s.user.moonSign || s.user.vedicChart?.chandraRashi || '').trim().toLowerCase();
-        return targetSigns.some(ts =>
-          (cSunSign && (cSunSign.includes(ts) || ts.includes(cSunSign))) ||
-          (cMoonSign && (cMoonSign.includes(ts) || ts.includes(cMoonSign)))
-        );
-      });
+      const { calculateVedicBirthChart } = require('../services/vedicAstrology');
+      const RASHI_ALIASES = [
+        ['aries', 'mesha'],
+        ['taurus', 'vrishabha', 'vrish'],
+        ['gemini', 'mithuna', 'mithun'],
+        ['cancer', 'karka', 'karkata', 'kark'],
+        ['leo', 'simha', 'singh'],
+        ['virgo', 'kanya'],
+        ['libra', 'tula'],
+        ['scorpio', 'vrishchika', 'vrischika', 'vrishchik'],
+        ['sagittarius', 'dhanu', 'dhanus'],
+        ['capricorn', 'makara', 'makar'],
+        ['aquarius', 'kumbha', 'kumbh'],
+        ['pisces', 'meena', 'meen']
+      ];
+      const toRashiIndex = (raw) => {
+        const str = String(raw || '').trim().toLowerCase();
+        if (!str) return -1;
+        return RASHI_ALIASES.findIndex(aliases => aliases.some(a => str.includes(a)));
+      };
+
+      const targetIndices = signFilter
+        .split(',')
+        .map(s => toRashiIndex(s))
+        .filter(idx => idx >= 0);
+
+      if (targetIndices.length > 0) {
+        suggestions = suggestions.filter(s => {
+          // Match strictly by Vedic Moon Sign (Chandra Rashi), matching the Discover card's ☽ badge
+          let rawMoon = s.user.moonSign || s.user.vedicChart?.chandraRashi || '';
+          if (!rawMoon && s.user.dob) {
+            try {
+              const chart = calculateVedicBirthChart({
+                dob: s.user.dob,
+                birthTime: s.user.birthTime || '12:00',
+                birthCity: s.user.birthCity || s.user.location || 'New Delhi, India'
+              });
+              rawMoon = chart?.chandraRashi || '';
+            } catch (_) {}
+          }
+          const candMoonIdx = toRashiIndex(rawMoon);
+          return candMoonIdx >= 0 && targetIndices.includes(candMoonIdx);
+        });
+      }
     }
 
     if (minGunas) {
