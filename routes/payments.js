@@ -1230,11 +1230,16 @@ router.post('/verify-apple-receipt', protect, asyncHandler(async (req, res) => {
 
   // Known legitimate App Store in-app purchase product IDs
   const VALID_PRODUCT_IDS = {
-    'com.addysrii.astrodatingapp.premium.1month': { kind: 'subscription', tier: 'Premium', plan: 'Monthly', days: 30, amount: 699 },
-    'com.addysrii.astrodatingapp.premium.3month': { kind: 'subscription', tier: 'Premium', plan: '3Month', days: 90, amount: 2499 },
+    'com.addysrii.astrodatingapp.premium.1month': { kind: 'subscription', tier: 'Premium', plan: '1 Month', days: 30, amount: 699 },
+    'com.addysrii.astrodatingapp.premium.3month': { kind: 'subscription', tier: 'Premium', plan: '3 Months', days: 90, amount: 1799 },
+    'com.addysrii.astrodatingapp.premium.6month': { kind: 'subscription', tier: 'Premium', plan: '6 Months', days: 180, amount: 3499 },
     'com.addysrii.astrodatingapp.premium.annual': { kind: 'subscription', tier: 'Premium', plan: 'Annual', days: 365, amount: 8999 },
-    'com.addysrii.astrodatingapp.elite.1month': { kind: 'subscription', tier: 'Elite', plan: 'Monthly', days: 30, amount: 1499 },
-    'com.addysrii.astrodatingapp.platinum.1month': { kind: 'subscription', tier: 'Platinum', plan: 'Monthly', days: 30, amount: 4999 },
+    'com.addysrii.astrodatingapp.elite.1month': { kind: 'subscription', tier: 'Elite', plan: '1 Month', days: 30, amount: 1499 },
+    'com.addysrii.astrodatingapp.elite.3month': { kind: 'subscription', tier: 'Elite', plan: '3 Months', days: 90, amount: 3999 },
+    'com.addysrii.astrodatingapp.elite.6month': { kind: 'subscription', tier: 'Elite', plan: '6 Months', days: 180, amount: 6999 },
+    'com.addysrii.astrodatingapp.platinum.1month': { kind: 'subscription', tier: 'Platinum', plan: '1 Month', days: 30, amount: 4999 },
+    'com.addysrii.astrodatingapp.platinum.3month': { kind: 'subscription', tier: 'Platinum', plan: '3 Months', days: 90, amount: 12999 },
+    'com.addysrii.astrodatingapp.platinum.6month': { kind: 'subscription', tier: 'Platinum', plan: '6 Months', days: 180, amount: 19999 },
     'com.addysrii.astrodatingapp.synastry.single': { kind: 'single_synastry', tier: 'SingleSynastry', plan: 'Single Synastry Report', days: 0, amount: 99 },
     'com.addysrii.astrodatingapp.filterpass.24h': { kind: 'filter_pass', hours: 24, tier: 'FilterPass24h', plan: '24-Hour Discover Filter Pass', days: 1, amount: 49 },
     'com.addysrii.astrodatingapp.filterpass.7d': { kind: 'filter_pass', hours: 168, tier: 'FilterPass7d', plan: '7-Day Discover Filter Pass', days: 7, amount: 149 },
