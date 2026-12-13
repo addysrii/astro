@@ -657,7 +657,7 @@ router.get('/recommendations', protect, asyncHandler(async (req, res) => {
   // 3. Chandra Rashi (Vedic Moon Sign)
   // 4. Min 36 Guna Ashtakoot Score
   const { canUseAdvancedFilters } = require('../utils/tierLimits');
-  const userHasAdvancedFilters = canUseAdvancedFilters(currentUser);
+  const userHasAdvancedFilters = canUseAdvancedFilters(currentUser, { allowMissingExpiry: true });
 
   if (userHasAdvancedFilters) {
     if (heightMin || heightMax) {
