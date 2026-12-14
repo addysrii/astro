@@ -791,21 +791,28 @@ const verifyPaymentHandler = asyncHandler(async (req, res) => {
   });
 });
 
+// Optional best-effort auth for Razorpay verification:
+// Hosted browser checkout may have no JWT or a rotated session token (e.g. multi-device login).
+// verifyPaymentHandler cryptographically verifies the Razorpay HMAC-SHA256 signature and
+// resolves the authoritative user from our server-created Payment record for razorpay_order_id.
 const paymentAuth = (req, res, next) => {
   const authHeader = req.headers.authorization;
-  if (authHeader && authHeader.startsWith('Bearer ')) {
-    return protect(req, res, next);
-  }
-  if (req.body && req.body.token) {
+  const rawToken =
+    (authHeader && authHeader.startsWith('Bearer '))
+      ? authHeader.split(' ')[1]
+      : (req.body && req.body.token);
+
+  if (rawToken) {
     try {
-      const decoded = verifyToken(req.body.token);
+      const decoded = verifyToken(rawToken);
       if (decoded && decoded.id) {
         req.user = { _id: decoded.id };
-        return next();
       }
-    } catch (_) {}
+    } catch (_) {
+      // Ignore expired/rotated session JWTs — verifyPaymentHandler falls back to Payment.orderId
+    }
   }
-  return protect(req, res, next);
+  return next();
 };
 
 router.post('/razorpay/verify-payment', paymentAuth, verifyPaymentHandler);
