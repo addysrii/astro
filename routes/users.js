@@ -1121,14 +1121,31 @@ router.post('/verify-face', protect, asyncHandler(async (req, res) => {
   session.status = 'IN_PROGRESS';
   await session.save();
 
-  // 2. Fetch authoritative reference photos strictly from user profile
-  const dbUser = await User.findById(req.user._id).select('photos name isVerified');
+  // 2. Fetch authoritative reference photos from user profile (or onboarding Cloudinary uploads)
+  const dbUser = await User.findById(req.user._id).select('photos name isVerified onboardingCompleted');
   const allowedPhotos = new Set((dbUser?.photos || []).map(p => String(p).trim()));
   let referencePhotos = [];
   if (Array.isArray(req.body.profilePhotos) && req.body.profilePhotos.length > 0) {
+    // First prefer photos already persisted on the user's DB profile
     referencePhotos = req.body.profilePhotos.filter(
       p => p && typeof p === 'string' && allowedPhotos.has(p.trim())
     );
+    // During onboarding (before final PUT /me persists photos), allow trusted Cloudinary photo URLs
+    // or base64 data URIs uploaded in the current onboarding flow
+    if (referencePhotos.length === 0 && !dbUser?.onboardingCompleted) {
+      const onboardingCloudPhotos = req.body.profilePhotos
+        .filter(p => typeof p === 'string' && (isValidCloudPhoto(p) || p.startsWith('data:image/')))
+        .map(p => p.trim())
+        .slice(0, 6);
+      if (onboardingCloudPhotos.length > 0) {
+        referencePhotos = onboardingCloudPhotos;
+        // Persist valid Cloudinary URLs to dbUser.photos so they become authoritative immediately
+        const cloudUrls = onboardingCloudPhotos.filter(p => isValidCloudPhoto(p));
+        if (cloudUrls.length > 0 && (!dbUser.photos || dbUser.photos.length === 0)) {
+          await User.findByIdAndUpdate(req.user._id, { photos: cloudUrls }).catch(() => {});
+        }
+      }
+    }
   }
 
   if (referencePhotos.length === 0) {
@@ -1154,13 +1171,21 @@ router.post('/verify-face', protect, asyncHandler(async (req, res) => {
     });
   }
 
-  // 3. Execute authoritative biometric verification
+  // 3. Execute authoritative biometric verification via AWS Rekognition
+  console.log(`[FaceVerification] Calling AWS Rekognition for user ${req.user._id} with ${referencePhotos.length} reference photo(s)`);
   const verificationResult = await verifyBiometrics({
     session,
     selfieImage,
     secondaryPoseImage,
     referencePhotos,
     awsLivenessSessionId: awsLivenessSessionId || session.awsSessionId
+  });
+  console.log(`[FaceVerification] AWS Rekognition result for user ${req.user._id}:`, {
+    isVerified: verificationResult.isVerified,
+    livenessPassed: verificationResult.livenessPassed,
+    faceMatchPassed: verificationResult.faceMatchPassed,
+    similarityPercentage: verificationResult.similarityPercentage,
+    reason: verificationResult.reason
   });
 
   // 4. Update session audit record
