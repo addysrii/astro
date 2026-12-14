@@ -525,29 +525,65 @@ const verifyPaymentHandler = asyncHandler(async (req, res) => {
     throw new Error('Missing payment verification parameters (order_id, payment_id, or signature)');
   }
 
-  const keySecret = process.env.RAZORPAY_KEY_SECRET;
+  const keyId = (process.env.RAZORPAY_KEY_ID || '').trim();
+  const keySecret = (process.env.RAZORPAY_KEY_SECRET || '').trim();
   if (!keySecret) {
     res.status(500);
     throw new Error('Razorpay secret key is not configured on the server');
   }
 
   // Algorithm: HMAC-SHA256(order_id + "|" + payment_id, KEY_SECRET)
-  const body = `${razorpay_order_id}|${razorpay_payment_id}`;
+  const cleanOrderId = String(razorpay_order_id).trim();
+  const cleanPaymentId = String(razorpay_payment_id).trim();
+  const cleanProvidedSig = String(razorpay_signature).trim().toLowerCase();
+  const body = `${cleanOrderId}|${cleanPaymentId}`;
   const expectedSignature = crypto
     .createHmac('sha256', keySecret)
     .update(body.toString())
-    .digest('hex');
+    .digest('hex')
+    .toLowerCase();
 
   // Cryptographic constant-time HMAC comparison (mitigate timing attacks)
   let isSignatureValid = false;
   try {
     const expectedBuf = Buffer.from(expectedSignature, 'utf8');
-    const providedBuf = Buffer.from(String(razorpay_signature), 'utf8');
+    const providedBuf = Buffer.from(cleanProvidedSig, 'utf8');
     if (expectedBuf.length === providedBuf.length) {
       isSignatureValid = crypto.timingSafeEqual(expectedBuf, providedBuf);
     }
   } catch (_) {
     isSignatureValid = false;
+  }
+
+  // Authoritative server-to-server fallback via Razorpay Payments API if HMAC differs
+  // (e.g. UPI intent / checkout quirk): fetch payment directly from Razorpay using our secret keys
+  // and verify order_id + captured/authorized status.
+  if (!isSignatureValid && keyId && keySecret) {
+    try {
+      const razorpay = new Razorpay({ key_id: keyId, key_secret: keySecret });
+      const rzpPayment = await razorpay.payments.fetch(cleanPaymentId);
+      if (
+        rzpPayment &&
+        rzpPayment.order_id === cleanOrderId &&
+        (rzpPayment.status === 'captured' || rzpPayment.status === 'authorized')
+      ) {
+        console.warn('[Razorpay Verify] HMAC mismatch resolved via authoritative Razorpay API fetch:', {
+          orderId: cleanOrderId,
+          paymentId: cleanPaymentId,
+          status: rzpPayment.status
+        });
+        isSignatureValid = true;
+      } else {
+        console.warn('[Razorpay Verify] API fallback rejected payment:', {
+          orderId: cleanOrderId,
+          paymentId: cleanPaymentId,
+          fetchedOrderId: rzpPayment?.order_id,
+          fetchedStatus: rzpPayment?.status
+        });
+      }
+    } catch (fetchErr) {
+      console.warn('[Razorpay Verify] API fallback error:', fetchErr?.error?.description || fetchErr.message);
+    }
   }
 
   if (!isSignatureValid) {
@@ -993,38 +1029,69 @@ router.post('/razorpay/webhook', asyncHandler(async (req, res) => {
 
         // 3. Fulfill User & Subscription Entitlements inside the exact same session transaction
         const cleanTierId = (planSelected || '').split('·')[0].trim() || 'Premium';
-        const durationDays = getBillingDurationDays(planSelected);
-        const periodEndDate = new Date(Date.now() + durationDays * 24 * 60 * 60 * 1000);
+        const noteItemType = String(paymentEntity.notes?.itemType || '');
+        const noteTargetCandidateId = String(paymentEntity.notes?.targetCandidateId || '');
 
-        await User.findByIdAndUpdate(
-          userId,
-          {
-            isPremium: true,
-            tier: cleanTierId,
-            planSelected,
-            subscriptionExpiresAt: periodEndDate,
-            autoRenew: true
-          },
-          sessionOpts
-        );
+        if (noteItemType === 'single_synastry' || cleanTierId.toLowerCase().includes('synastry')) {
+          if (noteTargetCandidateId) {
+            await User.findByIdAndUpdate(
+              userId,
+              { $addToSet: { unlockedSynastryUserIds: noteTargetCandidateId } },
+              sessionOpts
+            );
+          }
+        } else if (noteItemType.startsWith('filter_pass') || cleanTierId.toLowerCase().includes('filter')) {
+          const is7Days = noteItemType === 'filter_pass_7d' || cleanTierId.includes('7');
+          const passDurationMs = (is7Days ? 7 : 1) * 24 * 60 * 60 * 1000;
+          const existingUser = await User.findById(userId, 'filterPassExpiresAt', sessionOpts);
+          const baseTime = (existingUser?.filterPassExpiresAt && new Date(existingUser.filterPassExpiresAt).getTime() > Date.now())
+            ? new Date(existingUser.filterPassExpiresAt).getTime()
+            : Date.now();
+          await User.findByIdAndUpdate(
+            userId,
+            { filterPassExpiresAt: new Date(baseTime + passDurationMs) },
+            sessionOpts
+          );
+        } else if (noteItemType === 'cosmic_boost' || cleanTierId.toLowerCase().includes('boost')) {
+          await User.findByIdAndUpdate(
+            userId,
+            { boostUntil: new Date(Date.now() + 60 * 60 * 1000) },
+            sessionOpts
+          );
+        } else {
+          const durationDays = getBillingDurationDays(planSelected);
+          const periodEndDate = new Date(Date.now() + durationDays * 24 * 60 * 60 * 1000);
 
-        await Subscription.findOneAndUpdate(
-          { user: userId },
-          {
-            user: userId,
-            orderId,
-            tier: cleanTierId,
-            planSelected,
-            amount: paymentEntity.amount ? paymentEntity.amount / 100 : 10,
-            currency: paymentEntity.currency || 'INR',
-            status: 'active',
-            currentPeriodStart: new Date(),
-            currentPeriodEnd: periodEndDate,
-            nextBillingDate: periodEndDate,
-            autoRenew: true
-          },
-          { ...sessionOpts, upsert: true, new: true }
-        );
+          await User.findByIdAndUpdate(
+            userId,
+            {
+              isPremium: true,
+              tier: cleanTierId,
+              planSelected,
+              subscriptionExpiresAt: periodEndDate,
+              autoRenew: true
+            },
+            sessionOpts
+          );
+
+          await Subscription.findOneAndUpdate(
+            { user: userId },
+            {
+              user: userId,
+              orderId,
+              tier: cleanTierId,
+              planSelected,
+              amount: paymentEntity.amount ? paymentEntity.amount / 100 : 10,
+              currency: paymentEntity.currency || 'INR',
+              status: 'active',
+              currentPeriodStart: new Date(),
+              currentPeriodEnd: periodEndDate,
+              nextBillingDate: periodEndDate,
+              autoRenew: true
+            },
+            { ...sessionOpts, upsert: true, new: true }
+          );
+        }
       });
 
       if (webhookResponse) {
