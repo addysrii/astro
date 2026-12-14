@@ -434,15 +434,16 @@ router.get('/razorpay/checkout/:orderId', asyncHandler(async (req, res) => {
         .then(res => res.json())
         .then(data => {
           if (data.success) {
+            const returnHref = 'com.addysrii.astrodatingapp://payment-success?order_id=${orderId}';
             document.getElementById('mainCard').innerHTML = \`
               <div style="font-size:52px; margin-bottom:16px;">🎉</div>
               <h1 style="color:#10B981; -webkit-text-fill-color: #10B981;">Payment Successful!</h1>
-              <p class="status-msg" style="color:#E5E7EB; margin: 12px 0 24px;">Your \${data.user?.planSelected || '${plan}'} is now active.</p>
-              <button class="pay-btn" style="background:#10B981; box-shadow:0 8px 24px rgba(16,185,129,0.4);" onclick="returnToApp()">
+              <p class="status-msg" style="color:#E5E7EB; margin: 12px 0 24px;">Your \${data.user?.planSelected || '${plan}'} is now active. Returning to Aura...</p>
+              <a class="pay-btn" style="background:#10B981; box-shadow:0 8px 24px rgba(16,185,129,0.4); text-decoration:none;" href="\${returnHref}" onclick="returnToApp(); return true;">
                 Return to Aura App
-              </button>
+              </a>
             \`;
-            setTimeout(() => { returnToApp(); }, 2000);
+            setTimeout(() => { returnToApp(); }, 500);
           } else {
             alert('Payment verification error: ' + (data.message || 'Unknown error'));
             document.getElementById('loader').style.display = 'none';
@@ -492,10 +493,10 @@ router.get('/razorpay/checkout/:orderId', asyncHandler(async (req, res) => {
     }
 
     function returnToApp() {
-      window.location.href = 'aura://payment-success?order_id=${orderId}';
+      window.location.href = 'com.addysrii.astrodatingapp://payment-success?order_id=${orderId}';
       setTimeout(() => {
-        window.close();
-      }, 1000);
+        try { window.close(); } catch (_) {}
+      }, 1200);
     }
 
     // Automatically trigger checkout on page load
