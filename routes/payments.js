@@ -570,6 +570,16 @@ const verifyPaymentHandler = asyncHandler(async (req, res) => {
     }
   }
 
+  // Fallback for hosted browser checkout (which intentionally omits JWT from URL):
+  // Since the Razorpay HMAC-SHA256 signature for razorpay_order_id was just cryptographically verified above,
+  // resolve the authoritative user strictly from our server-created Payment record for this order_id.
+  if (!targetUser) {
+    const orderPayment = await Payment.findOne({ orderId: razorpay_order_id }).select('user');
+    if (orderPayment && orderPayment.user) {
+      targetUser = await User.findById(orderPayment.user).select('-password');
+    }
+  }
+
   if (!targetUser) {
     res.status(401);
     throw new Error('Not authorized: Valid payment authentication required');
