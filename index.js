@@ -238,6 +238,9 @@ app.use('/api/stories', require('./routes/stories'));
 app.use('/api/admin', require('./routes/admin'));
 app.use('/api/gifts', require('./routes/gifts'));
 
+// Serve public brand assets (used as Razorpay checkout logo)
+app.use('/brand', express.static(path.join(__dirname, 'public/brand'), { maxAge: '7d' }));
+
 // Serve Admin Dashboard Web App
 app.use('/admin', express.static(path.join(__dirname, 'public/admin')));
 app.get('/admin/*', (req, res) => {

@@ -409,7 +409,7 @@ router.get('/razorpay/checkout/:orderId', asyncHandler(async (req, res) => {
       currency: "INR",
       name: "Aura Dating",
       description: "${plan}",
-      image: "https://cdn-icons-png.flaticon.com/512/3237/3237472.png",
+      image: "https://api.auradating.co.in/brand/aura-logo.png",
       order_id: "${orderId}",
       handler: function (response) {
         document.getElementById('loader').style.display = 'block';
