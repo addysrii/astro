@@ -111,23 +111,242 @@ if (hspsmsUsername && hspsmsApiKey) {
   console.log('[SMS Service] HSPSMS credentials not configured. Using dev/mock fallback.');
 }
 
-// Twilio Configuration (US & International SMS Gateway)
-const twilioAccountSid = process.env.TWILIO_ACCOUNT_SID;
-const twilioAuthToken = process.env.TWILIO_AUTH_TOKEN;
-const twilioPhoneNumber = process.env.TWILIO_PHONE_NUMBER;
+// AWS SNS Configuration (Primary International SMS Gateway — $0 upfront, uses existing AWS credentials)
+const awsSnsRegion = (process.env.AWS_SNS_REGION || process.env.AWS_REGION || 'us-east-1').trim();
+const awsAccessKeyId = (process.env.AWS_ACCESS_KEY_ID || '').trim();
+const awsSecretAccessKey = (process.env.AWS_SECRET_ACCESS_KEY || '').trim();
+let awsSnsClient = null;
+let SNSCommandPublish = null;
 
-let twilioClient = null;
-if (twilioAccountSid && twilioAuthToken) {
+if (awsAccessKeyId && awsSecretAccessKey) {
   try {
-    const twilio = require('twilio');
-    twilioClient = twilio(twilioAccountSid, twilioAuthToken);
-    console.log('[SMS Service] Twilio initialized successfully for US & International SMS.');
-  } catch (err) {
-    console.warn('[SMS Service] Failed to initialize Twilio client:', err.message);
+    const { SNSClient, PublishCommand } = require('@aws-sdk/client-sns');
+    awsSnsClient = new SNSClient({
+      region: awsSnsRegion,
+      credentials: {
+        accessKeyId: awsAccessKeyId,
+        secretAccessKey: awsSecretAccessKey,
+      },
+    });
+    SNSCommandPublish = PublishCommand;
+    console.log(`[SMS Service] AWS SNS initialized successfully (${awsSnsRegion}) for US, UK & International OTP.`);
+  } catch (snsInitErr) {
+    console.warn('[SMS Service] AWS SNS init warning:', snsInitErr.message);
   }
-} else {
-  console.log('[SMS Service] Twilio credentials not configured. International SMS will use mock/dev fallback.');
 }
+
+// Twilio Configuration (Optional Secondary International SMS / Verify Fallback)
+const twilioAccountSid = (process.env.TWILIO_ACCOUNT_SID || '').trim();
+const twilioAuthToken = (process.env.TWILIO_AUTH_TOKEN || '').trim();
+const twilioPhoneNumber = (process.env.TWILIO_PHONE_NUMBER || '').trim();
+const twilioMessagingServiceSid = (process.env.TWILIO_MESSAGING_SERVICE_SID || '').trim();
+let cachedTwilioVerifySid = (process.env.TWILIO_VERIFY_SERVICE_SID || '').trim();
+
+// Normalize international numbers to strict E.164 (e.g. UK +4407911123456 -> +447911123456)
+const TRUNK_ZERO_PREFIXES = ['+44', '+61', '+49', '+33', '+971', '+353', '+31', '+64', '+81', '+92', '+880', '+94', '+27', '+234', '+254'];
+const normalizePhoneE164 = (raw) => {
+  let s = String(raw || '').trim().replace(/[\s\-().]/g, '');
+  if (!s) return '';
+  if (s.startsWith('00')) s = '+' + s.slice(2);
+  if (!s.startsWith('+')) {
+    if (/^\d{10}$/.test(s) && /^[6-9]/.test(s)) {
+      s = '+91' + s;
+    } else {
+      s = '+' + s.replace(/\D/g, '');
+    }
+  } else {
+    s = '+' + s.slice(1).replace(/\D/g, '');
+  }
+  for (const prefix of TRUNK_ZERO_PREFIXES) {
+    if (s.startsWith(prefix + '0') && s.length > prefix.length + 7) {
+      s = prefix + s.slice(prefix.length + 1);
+      break;
+    }
+  }
+  return s;
+};
+
+const buildPhoneVariants = (raw) => {
+  const trimmed = String(raw || '').trim();
+  const normalized = normalizePhoneE164(trimmed);
+  const set = new Set([trimmed, normalized].filter(Boolean));
+  for (const p of [trimmed, normalized]) {
+    if (!p) continue;
+    if (p.startsWith('+91')) {
+      set.add(p.slice(3));
+      set.add(p.slice(1));
+    } else if (p.startsWith('+1')) {
+      set.add(p.slice(2));
+      set.add(p.slice(1));
+    } else if (p.startsWith('+')) {
+      set.add(p.slice(1));
+    } else if (p.length === 10) {
+      set.add(`+91${p}`);
+      set.add(`91${p}`);
+      set.add(`+1${p}`);
+    }
+  }
+  return Array.from(set);
+};
+
+const getTwilioAuthHeader = () =>
+  'Basic ' + Buffer.from(`${twilioAccountSid}:${twilioAuthToken}`).toString('base64');
+
+const resolveTwilioVerifyServiceSid = async () => {
+  if (cachedTwilioVerifySid) return cachedTwilioVerifySid;
+  if (!twilioAccountSid || !twilioAuthToken) return '';
+  try {
+    const resp = await fetch('https://verify.twilio.com/v2/Services?PageSize=5', {
+      headers: { Authorization: getTwilioAuthHeader() },
+      signal: AbortSignal.timeout(8000),
+    });
+    if (resp.ok) {
+      const data = await resp.json();
+      const first = Array.isArray(data?.services) && data.services[0];
+      if (first?.sid) {
+        cachedTwilioVerifySid = first.sid;
+        console.log(`[SMS Service] Auto-detected Twilio Verify Service: ${cachedTwilioVerifySid} (${first.friendly_name})`);
+        return cachedTwilioVerifySid;
+      }
+    }
+  } catch (_) {}
+  return '';
+};
+
+const sendAwsSnsInternationalOtp = async (e164Phone, otp) => {
+  if (!awsSnsClient || !SNSCommandPublish) {
+    return { ok: false, unconfigured: true, error: 'AWS SNS client is not configured.' };
+  }
+  try {
+    const isNorthAmerica = e164Phone.startsWith('+1');
+    const messageAttributes = {
+      'AWS.SNS.SMS.SMSType': {
+        DataType: 'String',
+        StringValue: 'Transactional',
+      },
+    };
+    // Alphanumeric SenderID ("Aura") works in UK (+44), EU, UAE (+971), AU (+61), SG (+65), etc.; omit for +1 (US/CA)
+    if (!isNorthAmerica) {
+      messageAttributes['AWS.SNS.SMS.SenderID'] = {
+        DataType: 'String',
+        StringValue: process.env.AWS_SNS_SENDER_ID || 'Aura',
+      };
+    }
+
+    const res = await awsSnsClient.send(
+      new SNSCommandPublish({
+        PhoneNumber: e164Phone,
+        Message: `${otp} is your Aura Dating verification code. Valid for 5 minutes. Do not share this code.`,
+        MessageAttributes: messageAttributes,
+      })
+    );
+    console.log(`[SMS Service] AWS SNS OTP dispatched to ${e164Phone} (MessageId: ${res.MessageId})`);
+    return { ok: true, mode: 'aws_sns', sid: res.MessageId };
+  } catch (snsErr) {
+    console.error(`[SMS Service] AWS SNS failed for ${e164Phone}:`, snsErr.name, snsErr.message);
+    return { ok: false, error: snsErr.message || 'AWS SNS failed to deliver SMS.' };
+  }
+};
+
+const sendInternationalOtp = async (e164Phone, otp) => {
+  // 1. Primary: AWS SNS Transactional SMS ($0 upfront, uses existing AWS credentials)
+  const snsRes = await sendAwsSnsInternationalOtp(e164Phone, otp);
+  if (snsRes.ok) return snsRes;
+
+  // 2. Optional Fallback: Twilio Verify / Programmable SMS if configured
+  const twilioRes = await sendTwilioInternationalOtp(e164Phone, otp);
+  if (twilioRes.ok) return twilioRes;
+
+  return snsRes.unconfigured ? twilioRes : snsRes;
+};
+
+const sendTwilioInternationalOtp = async (e164Phone, otp) => {
+  if (!twilioAccountSid || !twilioAuthToken) {
+    return { ok: false, unconfigured: true, error: 'Twilio international SMS credentials are not configured on the server.' };
+  }
+
+  // 1. Prefer Twilio Verify v2 (pre-registered global sender pool for USA, UK, EU, UAE, AU — no A2P 10DLC wait!)
+  const verifySid = await resolveTwilioVerifyServiceSid();
+  if (verifySid) {
+    const params = new URLSearchParams({ To: e164Phone, Channel: 'sms' });
+    const resp = await fetch(`https://verify.twilio.com/v2/Services/${verifySid}/Verifications`, {
+      method: 'POST',
+      headers: {
+        Authorization: getTwilioAuthHeader(),
+        'Content-Type': 'application/x-www-form-urlencoded',
+      },
+      body: params.toString(),
+      signal: AbortSignal.timeout(15000),
+    });
+    const data = await resp.json().catch(() => ({}));
+    if (resp.ok && (data.status === 'pending' || data.sid)) {
+      console.log(`[SMS Service] Twilio Verify OTP dispatched to ${e164Phone} (SID: ${data.sid})`);
+      return { ok: true, mode: 'verify', sid: data.sid };
+    }
+    console.warn(`[SMS Service] Twilio Verify error (${resp.status}) for ${e164Phone}:`, data.message || data);
+    // If no fallback sender exists, return this exact Twilio error
+    if (!twilioMessagingServiceSid && !twilioPhoneNumber) {
+      return { ok: false, code: data.code, error: data.message || 'Unable to deliver verification SMS to this number.' };
+    }
+  }
+
+  // 2. Fallback: Twilio Programmable Messaging API (Messages.json)
+  if (twilioMessagingServiceSid || twilioPhoneNumber) {
+    const params = new URLSearchParams({
+      To: e164Phone,
+      Body: `Your Aura Dating verification code is ${otp}. Valid for 5 minutes. Do not share this code.`,
+    });
+    if (twilioMessagingServiceSid) {
+      params.set('MessagingServiceSid', twilioMessagingServiceSid);
+    } else {
+      params.set('From', twilioPhoneNumber);
+    }
+    const resp = await fetch(`https://api.twilio.com/2010-04-01/Accounts/${twilioAccountSid}/Messages.json`, {
+      method: 'POST',
+      headers: {
+        Authorization: getTwilioAuthHeader(),
+        'Content-Type': 'application/x-www-form-urlencoded',
+      },
+      body: params.toString(),
+      signal: AbortSignal.timeout(15000),
+    });
+    const data = await resp.json().catch(() => ({}));
+    if (resp.ok && data.sid) {
+      console.log(`[SMS Service] Twilio Programmable SMS dispatched to ${e164Phone} (SID: ${data.sid})`);
+      return { ok: true, mode: 'messages', sid: data.sid };
+    }
+    console.error(`[SMS Service] Twilio Programmable SMS failed (${resp.status}) for ${e164Phone}:`, data.message || data);
+    return { ok: false, code: data.code, error: data.message || 'Unable to send SMS to this international number.' };
+  }
+
+  return {
+    ok: false,
+    unconfigured: true,
+    error: 'International SMS sender (Twilio Verify Service or Phone Number) is not active yet.',
+  };
+};
+
+const checkTwilioVerifyOtp = async (e164Phone, code) => {
+  const verifySid = await resolveTwilioVerifyServiceSid();
+  if (!verifySid || !twilioAccountSid || !twilioAuthToken) return false;
+  try {
+    const params = new URLSearchParams({ To: e164Phone, Code: String(code).trim() });
+    const resp = await fetch(`https://verify.twilio.com/v2/Services/${verifySid}/VerificationCheck`, {
+      method: 'POST',
+      headers: {
+        Authorization: getTwilioAuthHeader(),
+        'Content-Type': 'application/x-www-form-urlencoded',
+      },
+      body: params.toString(),
+      signal: AbortSignal.timeout(12000),
+    });
+    const data = await resp.json().catch(() => ({}));
+    return Boolean(resp.ok && data.status === 'approved');
+  } catch (err) {
+    console.warn(`[SMS Service] Twilio VerificationCheck error for ${e164Phone}:`, err.message);
+    return false;
+  }
+};
 
 // Setup Nodemailer Transporter
 let mailTransporter = null;
@@ -703,24 +922,8 @@ router.post('/send-otp', otpSendLimiter, asyncHandler(async (req, res) => {
     throw new Error('Please provide a valid phone number');
   }
 
-  const cleanPhone = phone.trim();
-
-  // Support phone variants matching (+91, +1, or raw digits)
-  const phoneVariants = [cleanPhone];
-  if (cleanPhone.startsWith('+91')) {
-    phoneVariants.push(cleanPhone.replace('+91', ''));
-    phoneVariants.push(cleanPhone.replace('+', ''));
-  } else if (cleanPhone.startsWith('+1')) {
-    phoneVariants.push(cleanPhone.replace('+1', ''));
-    phoneVariants.push(cleanPhone.replace('+', ''));
-    phoneVariants.push(`1${cleanPhone.replace('+1', '')}`);
-  } else if (cleanPhone.startsWith('+')) {
-    phoneVariants.push(cleanPhone.replace('+', ''));
-  } else if (cleanPhone.length === 10) {
-    phoneVariants.push(`+91${cleanPhone}`);
-    phoneVariants.push(`91${cleanPhone}`);
-    phoneVariants.push(`+1${cleanPhone}`);
-  }
+  const cleanPhone = normalizePhoneE164(phone);
+  const phoneVariants = buildPhoneVariants(phone);
 
   // Dedicated mock test numbers for CI / integration testing
   const MOCK_TEST_PHONES = new Set(['+919999999999', '9999999999', '+919999999998', '9999999998', '+919999000001', '9999000001', '+919999000002', '9999000002']);
@@ -814,27 +1017,27 @@ router.post('/send-otp', otpSendLimiter, asyncHandler(async (req, res) => {
     }
   }
 
-  // Background SMS dispatch
-  (async () => {
-    const isIndiaNumber = cleanPhone.startsWith('+91') || (/^\d{10}$/.test(cleanPhone) && !cleanPhone.startsWith('1'));
+  const isIndiaNumber = cleanPhone.startsWith('+91') || (/^\d{10}$/.test(phone.trim()) && !phone.trim().startsWith('1'));
 
-    // 1. Dispatch US & International SMS via Twilio
-    if (!isIndiaNumber && twilioClient && twilioPhoneNumber) {
-      try {
-        const formattedPhone = cleanPhone.startsWith('+') ? cleanPhone : `+${cleanPhone}`;
-        const twilioMessage = await twilioClient.messages.create({
-          body: `Your Aura verification code is ${otp}. Valid for 5 minutes. Please do not share this code.`,
-          from: twilioPhoneNumber,
-          to: formattedPhone
-        });
-        console.log(`[SMS Service] Twilio SMS dispatched successfully to ${formattedPhone} (SID: ${twilioMessage.sid})`);
-      } catch (twilioErr) {
-        console.error(`[SMS Service] Twilio dispatch failed for ${cleanPhone}:`, twilioErr.message);
+  // 1. Dispatch USA, UK & International SMS via AWS SNS (primary) with Twilio fallback
+  if (!isIndiaNumber && !isTestPhone) {
+    const intlRes = await sendInternationalOtp(cleanPhone, otp);
+    if (!intlRes.ok) {
+      if (process.env.NODE_ENV !== 'production' && intlRes.unconfigured) {
+        console.log(`[SMS Service] [DEV / MOCK] International OTP for ${cleanPhone}: ${otp}`);
+      } else {
+        res.status(502);
+        throw new Error(intlRes.error || 'Could not send verification SMS to this international number. Please verify the country code and number.');
       }
-      return;
     }
+    return res.json({
+      success: true,
+      message: 'OTP sent successfully'
+    });
+  }
 
-    // 2. Dispatch Indian domestic SMS via HSPSMS (DLT)
+  // 2. Background domestic Indian SMS dispatch via HSPSMS (DLT)
+  (async () => {
     const otpMessage = `OTP ${otp} for login password change`;
 
     if (hspsmsUsername && hspsmsApiKey && isIndiaNumber) {
@@ -889,25 +1092,10 @@ router.post('/verify-otp', otpVerifyLimiter, asyncHandler(async (req, res) => {
     throw new Error('Please provide both phone number and OTP');
   }
 
-  const cleanPhone = phone.trim();
+  const cleanPhone = normalizePhoneE164(phone);
   const cleanOtp = String(otp).trim();
-
-  // Support phone variants matching (+91, +1, raw digits, etc.)
-  const phoneVariants = [cleanPhone];
-  if (cleanPhone.startsWith('+91')) {
-    phoneVariants.push(cleanPhone.replace('+91', ''));
-    phoneVariants.push(cleanPhone.replace('+', ''));
-  } else if (cleanPhone.startsWith('+1')) {
-    phoneVariants.push(cleanPhone.replace('+1', ''));
-    phoneVariants.push(cleanPhone.replace('+', ''));
-    phoneVariants.push(`1${cleanPhone.replace('+1', '')}`);
-  } else if (cleanPhone.startsWith('+')) {
-    phoneVariants.push(cleanPhone.replace('+', ''));
-  } else if (cleanPhone.length === 10) {
-    phoneVariants.push(`+91${cleanPhone}`);
-    phoneVariants.push(`91${cleanPhone}`);
-    phoneVariants.push(`+1${cleanPhone}`);
-  }
+  const phoneVariants = buildPhoneVariants(phone);
+  const isIndiaVerify = cleanPhone.startsWith('+91');
 
   const MOCK_TEST_PHONES = new Set(['+919999999999', '9999999999', '+919999999998', '9999999998', '+919999000001', '9999000001', '+919999000002', '9999000002']);
   const isTestPhone = process.env.NODE_ENV !== 'production' && phoneVariants.some(p => MOCK_TEST_PHONES.has(p));
@@ -936,7 +1124,10 @@ router.post('/verify-otp', otpVerifyLimiter, asyncHandler(async (req, res) => {
   }
 
   if (authUser) {
-    const isOtpValid = (isTestPhone && cleanOtp === '123456') || (authUser.otp && authUser.otp === cleanOtp && authUser.otpExpires && new Date(authUser.otpExpires).getTime() > Date.now());
+    let isOtpValid = (isTestPhone && cleanOtp === '123456') || (authUser.otp && authUser.otp === cleanOtp && authUser.otpExpires && new Date(authUser.otpExpires).getTime() > Date.now());
+    if (!isOtpValid && !isIndiaVerify) {
+      isOtpValid = await checkTwilioVerifyOtp(cleanPhone, cleanOtp);
+    }
     if (!isOtpValid) {
       authUser.otpFailedAttempts = (authUser.otpFailedAttempts || 0) + 1;
       if (authUser.otpFailedAttempts >= 5) {
@@ -977,7 +1168,10 @@ router.post('/verify-otp', otpVerifyLimiter, asyncHandler(async (req, res) => {
       throw new Error('Email verification must be completed first before phone verification.');
     }
 
-    const isOtpValid = (isTestPhone && cleanOtp === '123456') || (pendingReg.phoneOtp && pendingReg.phoneOtp === cleanOtp && pendingReg.phoneOtpExpires && new Date(pendingReg.phoneOtpExpires).getTime() > Date.now());
+    let isOtpValid = (isTestPhone && cleanOtp === '123456') || (pendingReg.phoneOtp && pendingReg.phoneOtp === cleanOtp && pendingReg.phoneOtpExpires && new Date(pendingReg.phoneOtpExpires).getTime() > Date.now());
+    if (!isOtpValid && !isIndiaVerify) {
+      isOtpValid = await checkTwilioVerifyOtp(cleanPhone, cleanOtp);
+    }
     if (!isOtpValid) {
       pendingReg.phoneOtpFailedAttempts = (pendingReg.phoneOtpFailedAttempts || 0) + 1;
       if (pendingReg.phoneOtpFailedAttempts >= 5) {
@@ -1091,7 +1285,10 @@ router.post('/verify-otp', otpVerifyLimiter, asyncHandler(async (req, res) => {
     throw new Error('Your account has been suspended by administration.');
   }
 
-  const isOtpValid = (isTestPhone && cleanOtp === '123456') || (existingUser.otp && existingUser.otp === cleanOtp && existingUser.otpExpires && new Date(existingUser.otpExpires).getTime() > Date.now());
+  let isOtpValid = (isTestPhone && cleanOtp === '123456') || (existingUser.otp && existingUser.otp === cleanOtp && existingUser.otpExpires && new Date(existingUser.otpExpires).getTime() > Date.now());
+  if (!isOtpValid && !isIndiaVerify) {
+    isOtpValid = await checkTwilioVerifyOtp(cleanPhone, cleanOtp);
+  }
   if (!isOtpValid) {
     existingUser.otpFailedAttempts = (existingUser.otpFailedAttempts || 0) + 1;
     if (existingUser.otpFailedAttempts >= 5) {
